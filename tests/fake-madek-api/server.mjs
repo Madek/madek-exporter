@@ -439,6 +439,45 @@ function handleApiV2(req, res, path) {
     return true;
   }
 
+  // Minimal media-file + stream stubs for local api-repro / download smoke.
+  const meFilesMatch = path.match(
+    /^\/api-v2\/media-entries\/([0-9a-f-]{36})\/media-files\/?$/
+  );
+  if (req.method === 'GET' && meFilesMatch) {
+    const entry = findMediaEntry(meFilesMatch[1]);
+    if (!entry) {
+      sendJson(res, 404, { message: 'Not found' });
+    } else {
+      sendJson(res, 200, {
+        media_files: [
+          {
+            id: entry.mediaFileId,
+            filename: entry.filename,
+            media_entry_id: entry.id,
+          },
+        ],
+      });
+    }
+    return true;
+  }
+
+  const v2StreamMatch = path.match(
+    /^\/api-v2\/media-files\/([0-9a-f-]{36})\/data-stream\/?$/
+  );
+  if (req.method === 'GET' && v2StreamMatch) {
+    const entry = findMediaEntryByFileId(v2StreamMatch[1]);
+    if (!entry) {
+      sendJson(res, 404, { message: 'Media file not found' });
+    } else {
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': FAKE_MEDIA_FILE_BYTES.length,
+      });
+      res.end(FAKE_MEDIA_FILE_BYTES);
+    }
+    return true;
+  }
+
   const meMetaMatch = path.match(/^\/api-v2\/media-entries\/([^/]+)\/meta-data\/?$/);
   if (req.method === 'GET' && meMetaMatch) {
     const entry = findMediaEntry(meMetaMatch[1]);

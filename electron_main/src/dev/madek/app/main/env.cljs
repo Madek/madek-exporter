@@ -2,6 +2,7 @@
   (:require
     [cljs.nodejs :as nodejs]
     [cljs-uuid-utils.core :as uuid]
+    [madek.app.main.app-info :as app-info]
     ))
 
 (def path (nodejs/require "path"))
@@ -28,6 +29,8 @@
   (or (some-> js/process .-env (aget "MADEK_JVM_PASSWORD") not-empty)
       "secret"))
 
+(def info
+  (app-info/load resources-dir app-dir))
+
+;; Dev always enables performance tooling; info.yml still loaded for Debug/state.
 (def debug-enabled? true)
-
-

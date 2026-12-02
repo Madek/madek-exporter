@@ -83,6 +83,28 @@
     (coll? v) (if (empty? v) nil v)
     :else v))
 
+;;; Outbound HTTP identity (Cloudflare / Madek logs) ###########################
+
+(defn- read-classpath-app-version []
+  (some-> (io/resource "madek_exporter_version.txt")
+          slurp
+          string/trim
+          presence))
+
+(def app-version
+  "Release version from classpath resource synced by bin/update-releases."
+  (or (read-classpath-app-version) "unknown"))
+
+(defn http-user-agent
+  "User-Agent for Madek API calls. Keep in sync with tmp/api-repro."
+  []
+  (str "MadekExporter/" app-version " (compatible; ZHdK; desktop)"))
+
+(defn- with-client-headers [http-options]
+  (update (or http-options {}) :headers
+          (fn [headers]
+            (merge {"user-agent" (http-user-agent)} headers))))
+
 (defn options-to-http-options [options]
   "Build serializable auth options only (no live connection-manager)."
   (letfn [(basic-auth-header [login password]
@@ -93,21 +115,23 @@
     (let [login (some-> options :login presence)
           password (some-> options :password presence)
           api-token (some-> options :api-token presence)]
-      (cond
-        (and login password)
-        {:basic-auth [login password]
-         :headers {"authorization" (basic-auth-header login password)}}
+      (with-client-headers
+        (cond
+          (and login password)
+          {:basic-auth [login password]
+           :headers {"authorization" (basic-auth-header login password)}}
 
-        api-token
-        {:headers {"authorization" (clojure.core/str "token " api-token)}}
+          api-token
+          {:headers {"authorization" (clojure.core/str "token " api-token)}}
 
-        :else
-        {}))))
+          :else
+          {})))))
 
 (defn with-http-pool [http-options]
   "Attach the shared connection pool for live HTTP calls. Do not store the
   result in state/db — the manager is not serializable over Sente."
   (-> (or http-options {})
+      with-client-headers
       (merge default-http-timeouts)
       (assoc :connection-manager @http-conn-manager)))
 

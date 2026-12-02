@@ -162,6 +162,27 @@
      [prefix-example-image none (example-tree nil nil)]
      [:p.help-block (i18n/t :help/prefix-example-without-help)]]))
 
+(def info-yml-id "help-info-yml")
+
+(defn info-yml-component []
+  [:div.info-yml {:id info-yml-id}
+   [:h4 (i18n/t :help/info-yml)]
+   [:p (i18n/t :help/info-yml-intro)]
+   [:ul
+    [:li [:strong "macOS: "] [:code "madek-exporter.app/Contents/Resources/info.yml"]]
+    [:li [:strong "Windows / Linux: "] [:code "resources/info.yml"]]]
+   [:p (i18n/t :help/info-yml-performance-before)
+    [:code "config.performance-view"]
+    (i18n/t :help/info-yml-performance-after)]
+   [:pre {:style {:white-space "pre-wrap"}}
+    "versions:\n  app: …\n  electron: …\nconfig:\n  performance-view: true"]
+   [:p (i18n/t :help/info-yml-performance-false-before)
+    [:code "performance-view: false"]
+    (i18n/t :help/info-yml-performance-false-after)]
+   [:p (i18n/t :help/info-yml-debug-env-before)
+    [:code "MADEK_EXPORTER_DEBUG=1"]
+    (i18n/t :help/info-yml-debug-env-after)]])
+
 (defn references-component []
   [:div.references {:id "help-references"}
    [:h4 (i18n/t :help/references)]
@@ -182,9 +203,9 @@
   [[about/section-id :about/title about/section]
    [login-variants-id :help/login-variants login-variants-component]
    [prefix-examples-id :help/prefix-examples prefix-examples-component]
+   [info-yml-id :help/info-yml info-yml-component]
    ["help-references" :help/references references-component]
    ["help-contact" :help/contact kontakt-component]])
-
 (defn- section-component [id]
   (or (some (fn [[section-id _ component]]
               (when (= section-id (normalize-section-id id)) component))

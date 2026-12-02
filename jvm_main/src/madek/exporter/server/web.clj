@@ -13,6 +13,7 @@
    [logbug.debug :as debug :refer [I>]]
    [logbug.ring :as logbug-ring :refer [wrap-handler-with-logging]]
    [madek.exporter.api :as api]
+   [madek.exporter.api-v2 :as api-v2]
    [madek.exporter.connection :as connection]
    [madek.exporter.export :as export]
    [madek.exporter.export.api-v2 :as export-api-v2]
@@ -53,9 +54,26 @@
         (throw e)
         (throw e)))))
 
+(defn- step1-title-via-api [entity-type id]
+  (let [entity (-> (roa/get-root (str (-> @state/db :connection :url) "/api")
+                                 :default-conn-opts (state/connection-http-options)
+                                 :default-middleware perf-log/middleware)
+                   (roa/relation entity-type)
+                   (roa/get {:id id}))]
+    (-> entity
+        (roa/relation :meta-data)
+        (roa/get {:meta_keys (json/write-str ["madek_core:title"])})
+        roa/coll-seq first (roa/get {}) roa/data :value)))
+
+(defn- step1-title-via-api-v2 [entity-type id]
+  (api-v2/fetch-title (api/entry-point :api-v2)
+                      (state/connection-http-options)
+                      entity-type
+                      id))
+
 (defn download-step1
-  "Resolve entity title via Madek `/api` (JSON-ROA) only — independent of
-  export `:api-mode` (including `:both` / api + api-v2)."
+  "Resolve entity title for the wizard. Uses `/api-v2` when export mode is
+  api-v2; otherwise JSON-ROA `/api` (including `:both`)."
   [request]
   (catcher/snatch
    {:return-fn (fn [e]
@@ -66,15 +84,9 @@
          entity-type (case (-> request :body :entity-type)
                        "entry" :media-entry
                        "set" :collection)
-         entity (-> (roa/get-root (str (-> @state/db :connection :url) "/api")
-                                  :default-conn-opts (state/connection-http-options)
-                                  :default-middleware perf-log/middleware)
-                    (roa/relation entity-type)
-                    (roa/get {:id id}))
-         title (-> entity
-                   (roa/relation :meta-data)
-                   (roa/get {:meta_keys (json/write-str ["madek_core:title"])})
-                   roa/coll-seq first (roa/get {}) roa/data :value)]
+         title (if (= :api-v2 (api/current-mode))
+                 (step1-title-via-api-v2 entity-type id)
+                 (step1-title-via-api entity-type id))]
      (do (swap! state/db
                 (fn [db dl-entity target-dir]
                   (deep-merge db

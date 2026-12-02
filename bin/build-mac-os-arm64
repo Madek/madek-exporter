@@ -137,6 +137,7 @@ rsync -a --delete \
   --exclude='man' \
   "$JRE_SRC"/ "$OUTPUT_DIR/madek-exporter.app/Contents/Resources/jre/"
 cp -Lf app/prod/jvm-main.jar "$OUTPUT_DIR/madek-exporter.app/Contents/Resources/jvm-main.jar"
+cp -Lf app/prod/info.yml "$OUTPUT_DIR/madek-exporter.app/Contents/Resources/info.yml"
 
 if [[ ! -e "$OUTPUT_DIR/madek-exporter.app/Contents/Resources/jre/bin/java" ]]; then
   echo "ERROR: packaged jre/bin/java missing after rsync from $JRE_SRC" >&2

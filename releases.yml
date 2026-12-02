@@ -1,3 +1,30 @@
+####### 0.11.4 ######################################################################
+
+- version_major: 0
+  version_minor: 11
+  version_patch: 4
+  version_pre: 
+  version_build: NULL
+  name: NULL
+
+  description: |
+
+    Fixes and Features
+    ------------------
+
+    * Connection probes call auth-info for both APIs with the same credentials: plain `GET /api/auth-info` and `GET /api-v2/auth-info/` (no ROA root fetch, no client-side Basic skip for api-v2); availability comes from the HTTP response.
+    * Connected view: show a warning when signed in with login and password, because api-v2 typically accepts token sign-in only.
+    * Persist `:sign-in-method` (`:login` / `:token`) on the JVM connection so the UI can reflect how the user signed in.
+    * Debug → Performance: Auth column shows which Authorization was sent (`none` / `token` / `basic` / `other`); secrets are never logged.
+    * `config.performance-view` in packaged `info.yml` defaults to `true` (set `false` to hide Performance; `MADEK_EXPORTER_DEBUG=1` still forces it on).
+    * Help: new “Configuration (info.yml)” section with paths and the performance-view example.
+
+    Notes
+    -----
+
+    * Same packaging, toolchain, and platform notes as 0.11.3.
+    * Rebuild the Electron front and JVM after pulling (`bin/build-electron-prod`, `bin/build-jvm-main-prod`) for these connection and Debug changes.
+
 ####### 0.11.3 ######################################################################
 
 - version_major: 0

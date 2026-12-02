@@ -108,6 +108,8 @@
 
 (defonce perf-auto-refresh* (reagent/atom true))
 
+(defonce perf-expanded* (reagent/atom #{}))
+
 (defn- perf-url []
   (str "http://localhost:"
        (-> @state/electron-main-db :jvm-process :port)
@@ -121,17 +123,29 @@
 
 (defn- clear-perf! []
   (go (<! (http/delete (perf-url)))
-      (reset! perf-entries* [])))
+      (reset! perf-entries* [])
+      (reset! perf-expanded* #{})))
 
 (defn- format-time [at]
   (.format (js/moment at) "HH:mm:ss.SSS"))
+
+(defn- toggle-perf-expand! [id]
+  (swap! perf-expanded*
+         (fn [ids]
+           (if (contains? ids id)
+             (disj ids id)
+             (conj ids id)))))
 
 (defn- matches-perf-filter? [term entry]
   (or (empty? term)
       (some #(clojure.string/includes?
               (clojure.string/lower-case (str %))
               term)
-            ((juxt :kind :method :status :ms :thread :url :at) entry))))
+            (concat
+             ((juxt :kind :method :status :ms :thread :url :at :auth
+                    :body-preview :cloudflare-challenge)
+              entry)
+             (map str (vals (:headers entry)))))))
 
 (defn- visible-entries []
   (let [kind @perf-kind*
@@ -151,15 +165,69 @@
               :total (reduce + 0 ms)
               :max (if (seq ms) (apply max ms) 0)})]))
 
-(defn- perf-row [{:keys [kind at method url status ms thread]}]
-  [:tr {:class (when (>= ms SLOW-MS) "danger")}
-   [:td [:code (format-time at)]]
-   [:td kind]
-   [:td method]
-   [:td status]
-   [:td {:style {:text-align "right"}} [:strong ms]]
-   [:td.text-muted thread]
-   [:td {:style {:word-break "break-all"}} url]])
+(defn- perf-headers-view [headers]
+  (when (seq headers)
+    [:div {:style {:margin-bottom "0.75em"}}
+     [:h5 {:style {:margin-top 0}} (i18n/t :debug/perf-headers)]
+     [:table.table.table-condensed {:style {:margin-bottom 0}}
+      [:tbody
+       (for [[k v] (sort-by (comp str first) headers)]
+         ^{:key (str k)}
+         [:tr
+          [:th {:style {:width "30%" :white-space "nowrap"}} [:code (str k)]]
+          [:td {:style {:word-break "break-all"}} (str v)]])]]]))
+
+(defn- perf-body-view [body]
+  (when (seq body)
+    [:div
+     [:h5 (i18n/t :debug/perf-body)]
+     [:pre {:style {:max-height "20em"
+                    :overflow "auto"
+                    :white-space "pre-wrap"
+                    :word-break "break-word"
+                    :margin-bottom 0}}
+      body]]))
+
+(defn- perf-detail-row [{:keys [headers body-preview cloudflare-challenge] :as entry}]
+  [:tr.perf-detail
+   [:td {:col-span 8 :style {:background "#f9f9f9"}}
+    (when cloudflare-challenge
+      [:div.alert.alert-warning {:style {:margin-bottom "0.75em"}}
+       (i18n/t :debug/perf-cloudflare-challenge)])
+    (if (or (seq headers) (seq body-preview))
+      [:div
+       [perf-headers-view headers]
+       [perf-body-view body-preview]]
+      [:p.text-muted {:style {:margin 0}}
+       (i18n/t :debug/perf-no-details)])]])
+
+(defn- perf-row [{:keys [id kind at method url status ms thread auth
+                         cloudflare-challenge] :as entry}]
+  (let [expanded? (contains? @perf-expanded* id)
+        auth-label (if (clojure.string/blank? (str auth)) "none" (str auth))]
+    [:tbody
+     [:tr {:class (cond-> []
+                    (>= ms SLOW-MS) (conj "danger")
+                    cloudflare-challenge (conj "warning"))
+           :style {:cursor "pointer"}
+           :title (i18n/t :debug/perf-click-expand)
+           :on-click #(toggle-perf-expand! id)}
+      [:td [:code (format-time at)]]
+      [:td kind]
+      [:td method]
+      [:td
+       status
+       (when cloudflare-challenge
+         [:span.label.label-warning {:style {:margin-left "0.4em"}}
+          "Cloudflare"])]
+      [:td [:code auth-label]]
+      [:td {:style {:text-align "right"}} [:strong ms]]
+      [:td.text-muted thread]
+      [:td {:style {:word-break "break-all"}}
+       (if expanded? "▾ " "▸ ")
+       url]]
+     (when expanded?
+       [perf-detail-row entry])]))
 
 (defn- perf-controls []
   [:div {:style {:margin-bottom "1em"}}
@@ -201,6 +269,8 @@
     [:div.content
      [perf-controls]
      [perf-summary entries]
+     [:p.text-muted {:style {:margin-top "-0.5em"}}
+      (i18n/t :debug/perf-click-expand)]
      (if (seq entries)
        [:table.table.table-condensed.table-hover
         [:thead
@@ -209,12 +279,12 @@
           [:th (i18n/t :debug/perf-kind)]
           [:th (i18n/t :debug/perf-method)]
           [:th (i18n/t :debug/perf-status)]
+          [:th (i18n/t :debug/perf-auth)]
           [:th {:style {:text-align "right"}} "ms"]
           [:th (i18n/t :debug/perf-thread)]
           [:th "URL"]]]
-        [:tbody
-         (for [entry entries]
-           ^{:key (:id entry)} [perf-row entry])]]
+        (for [entry entries]
+          ^{:key (:id entry)} [perf-row entry])]
        [:div.alert.alert-info
         [:p (i18n/t :debug/perf-empty)]])]))
 

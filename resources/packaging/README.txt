@@ -10,6 +10,19 @@ GitHub
   Releases:    https://github.com/Madek/madek-exporter/releases/tag/__MADEK_EXPORTER_VERSION__
   Issues:      https://github.com/Madek/madek-exporter/issues
 
+Config (info.yml)
+-----------------
+
+Beside the app resources (macOS: Contents/Resources/info.yml;
+Windows/Linux: resources/info.yml) you can toggle features. The shipped
+default is:
+
+  config:
+    performance-view: true
+
+Set performance-view: false to hide the Debug Performance tab.
+MADEK_EXPORTER_DEBUG=1 still forces the Performance debug view on.
+
 Log files
 ---------
 

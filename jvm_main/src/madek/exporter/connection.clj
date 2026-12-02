@@ -20,16 +20,6 @@
 (defn- ok-status? [status]
   (and (integer? status) (>= status 200) (< status 300)))
 
-(defn- token-auth? [http-options]
-  (boolean
-   (some-> http-options :headers (get "authorization")
-           string/lower-case
-           (string/starts-with? "token "))))
-
-(defn basic-auth-only? [http-options]
-  (and (boolean (:basic-auth http-options))
-       (not (token-auth? http-options))))
-
 (defn- identity-fields [m]
   (when (map? m)
     (let [get* (fn [k]
@@ -158,24 +148,32 @@
       (catch Exception _ nil))))
 
 (defn probe-api
-  "GET {base}/api/auth-info via JSON-ROA. Never throws; one failure does not
-  affect the api-v2 probe."
+  "GET {base}/api/auth-info (plain HTTP). Never throws; one failure does not
+  affect the api-v2 probe. Identity fields sit at the top level of the
+  JSON-ROA envelope, so no root discovery is required for connect."
   [base-url live-http-options]
   (if-not (utils/authenticated-http-options? live-http-options)
     (probe-failure 401 "Missing credentials")
     (try
-      (let [api-root (roa/get-root (str base-url "/api/")
-                                   :default-conn-opts live-http-options
-                                   :default-middleware perf-log/middleware)
-            response (-> api-root (roa/relation :auth-info) (roa/get {}))
+      (let [url (str base-url "/api/auth-info")
+            response (http-client/with-middleware perf-log/middleware
+                       (http-client/get
+                        url
+                        (merge live-http-options
+                               {:as :text
+                                :throw-exceptions false
+                                :coerce :false})))
             status (:status response)
             headers (:headers response)]
         (if-not (ok-status? status)
           (probe-failure status
                          (probe-error-message status nil "Authentication failed")
                          headers)
-          (let [data (try (identity-fields (roa/data response))
-                          (catch Exception _ nil))]
+          (let [raw-body (cond
+                           (string? (:body response)) (:body response)
+                           (nil? (:body response)) nil
+                           :else (str (:body response)))
+                data (identity-fields (parse-json-body raw-body))]
             (if (has-identity? data)
               (probe-success status data)
               (probe-failure status "Authentication failed" headers)))))
@@ -188,22 +186,15 @@
                          headers))))))
 
 (defn probe-api-v2
-  "GET {base}/api-v2/auth-info/ (plain HTTP). Requires token or session;
-  Basic/ApiClient is not supported. Never throws.
+  "GET {base}/api-v2/auth-info/ (plain HTTP) with the same credentials as /api.
+  Never throws. Availability is decided from HTTP status / identity body;
+  hosts that reject Basic will report auth-failed (typically HTTP 401).
 
   Uses :throw-exceptions false and decides availability from HTTP status
   before parsing the body as JSON."
   [base-url live-http-options http-options]
-  (cond
-    (not (utils/authenticated-http-options? http-options))
+  (if-not (utils/authenticated-http-options? http-options)
     (probe-failure nil "No credentials provided")
-
-    (basic-auth-only? http-options)
-    (probe-failure nil
-                   (str "api-v2 requires token or session; "
-                        "Basic/ApiClient auth is not supported"))
-
-    :else
     (try
       (let [url (str base-url "/api-v2/auth-info/")
             response (http-client/with-middleware perf-log/middleware
@@ -268,8 +259,25 @@
   (let [mode (keyword (or api-mode :api))]
     (if (#{:api :api-v2 :both} mode) mode :api)))
 
+(defn coerce-api-mode
+  "Keep the requested export mode when probes allow it; otherwise fall back to
+  the single available API. Returns nil when neither probe succeeded."
+  [api-status requested]
+  (let [mode (normalize-api-mode requested)
+        availability (:availability api-status)]
+    (cond
+      (api-mode-allowed? api-status mode) mode
+      (= availability :api-v2) :api-v2
+      (= availability :api) :api
+      (= availability :both) :api
+      :else nil)))
+
+(defn- connect-auth-info [api-status]
+  (or (get-in api-status [:api :auth-info])
+      (get-in api-status [:api-v2 :auth-info])))
+
 (defn probe-apis
-  "Probe /api and /api-v2 auth-info independently. Adds :availability summary."
+  "Probe /api/auth-info and /api-v2/auth-info/ independently. Adds :availability summary."
   ([base-url http-options]
    (probe-apis base-url (utils/with-http-pool http-options) http-options))
   ([base-url live-http-options http-options]
@@ -333,15 +341,17 @@
                          (:basic-auth http-options)
                          (assoc :basic-auth "***redacted***")))
               api-status (probe-apis url live-http-options http-options)
-              ;; UI sends the picker value; changing mode reconnects with it.
-              api-mode (normalize-api-mode (or (:api-mode connect-body) :api))
+              ;; UI sends the picker value; fall back when only one API is up
+              ;; (e.g. Cloudflare blocks /api/ but /api-v2 works).
+              requested-mode (normalize-api-mode (or (:api-mode connect-body) :api))
+              api-mode (coerce-api-mode api-status requested-mode)
               _ (debug 'api-status api-status)
               _ (debug 'api-mode api-mode)]
           (cond
-            ;; Wizard step 1 still needs /api (ROA). Reject connect if v1 is down.
-            (not (get-in api-status [:api :available]))
+            (nil? api-mode)
             (let [api-probe (:api api-status)
-                  probe-status (:status api-probe)
+                  v2-probe (:api-v2 api-status)
+                  probe-status (or (:status api-probe) (:status v2-probe))
                   status (cond
                            (nil? probe-status) 502
                            (ok-status? probe-status) 401
@@ -356,6 +366,9 @@
                             (utils/presence (:error api-probe))
                             (:error api-probe)
 
+                            (utils/presence (:error v2-probe))
+                            (:error v2-probe)
+
                             :else "Authentication failed")]
               {:status status
                :body {:message message
@@ -363,7 +376,7 @@
                       :availability (:availability api-status)}})
 
             :else
-            (let [auth-info (get-in api-status [:api :auth-info])]
+            (let [auth-info (connect-auth-info api-status)]
               (swap! state/db
                      (fn [db conn-params]
                        (assoc-in db [:connection] conn-params))
