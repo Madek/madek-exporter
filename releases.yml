@@ -12,7 +12,8 @@
     Fixes and Features
     ------------------
 
-    * Connection probes call auth-info for both APIs with the same credentials: plain `GET /api/auth-info` and `GET /api-v2/auth-info/` (no ROA root fetch, no client-side Basic skip for api-v2); availability comes from the HTTP response.
+    * Send a stable Madek HTTP `User-Agent` (`MadekExporter/<version> (compatible; ZHdK; desktop)`) so Cloudflare allowlists can recognize the exporter.
+    * Connection probes call auth-info only: plain `GET /api/auth-info` and `GET /api-v2/auth-info/` with the same credentials (no ROA `/api/` root fetch, no client-side Basic skip for api-v2).
     * Connected view: show a warning when signed in with login and password, because api-v2 typically accepts token sign-in only.
     * Persist `:sign-in-method` (`:login` / `:token`) on the JVM connection so the UI can reflect how the user signed in.
     * Debug → Performance: Auth column shows which Authorization was sent (`none` / `token` / `basic` / `other`); secrets are never logged.
