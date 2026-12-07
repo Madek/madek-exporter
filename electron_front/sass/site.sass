@@ -57,6 +57,16 @@ pre
           padding-right: 0.25em
           flex: 0 0 auto
 
+        // Plain title (not a link): no Bootstrap brand hover/focus treatment
+        &:not(.navbar-brand-logo)
+          cursor: default
+          pointer-events: none
+
+          &:hover,
+          &:focus
+            color: $navbar-inverse-brand-color
+            background-color: transparent
+
     .navbar-nav
       float: none
       display: flex

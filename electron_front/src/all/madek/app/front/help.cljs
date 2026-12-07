@@ -6,10 +6,13 @@
     [madek.app.front.i18n :as i18n]
     [madek.app.front.bridge :as bridge]
     [madek.app.front.state :as state]
+    [madek.app.front.utils.madek-url :as madek-url]
     [reagent.core :as reagent]
     ))
 
 (def prefix-examples-id "prefix-examples")
+
+(def speaking-urls-id "speaking-urls")
 
 (defonce selected-section* (reagent/atom about/section-id))
 
@@ -37,15 +40,12 @@
                     (bridge/open-external url))}
     label]))
 
-(def ^:private default-madek-url "https://medienarchiv.zhdk.ch")
-
 (def login-variants-id "help-login-variants")
 
 (defn tokens-url []
-  (let [base (or (some-> @state/jvm-main-db :connection :url string/trim not-empty)
-                 (some-> @state/client-db :connection :form :url string/trim not-empty)
-                 default-madek-url)]
-    (str (string/replace base #"/+$" "") "/my/tokens")))
+  (madek-url/tokens-url
+   (some-> @state/client-db :connection :form :url)
+   (some-> @state/jvm-main-db :connection :url)))
 
 (defn login-variants-component []
   [:div.login-variants {:id login-variants-id}
@@ -162,6 +162,17 @@
      [prefix-example-image none (example-tree nil nil)]
      [:p.help-block (i18n/t :help/prefix-example-without-help)]]))
 
+(defn speaking-urls-component []
+  [:div.speaking-urls {:id speaking-urls-id}
+   [:h4 (i18n/t :help/speaking-urls)]
+   [:p (i18n/t :help/speaking-urls-intro)]
+   [:p (i18n/t :help/speaking-urls-how)]
+   [:p (i18n/t :help/speaking-urls-example-before)
+    [:code (i18n/t :help/speaking-urls-example-speaking)]
+    (i18n/t :help/speaking-urls-example-middle)
+    [:code (i18n/t :help/speaking-urls-example-uuid)]
+    (i18n/t :help/speaking-urls-example-after)]])
+
 (defn references-component []
   [:div.references {:id "help-references"}
    [:h4 (i18n/t :help/references)]
@@ -169,6 +180,7 @@
     [:li [external-link "https://zhdk.medienarchiv.ch/"]]
     [:li [external-link "https://wiki.zhdk.ch/medienarchiv/doku.php?id=madek-exporter"]]
     [:li [external-link "https://zhdk.medienarchiv.ch/api/browser/"]]
+    [:li [external-link "https://github.com/Madek/madek-exporter"]]
     [:li [external-link "https://github.com/Madek/madek-exporter/releases"]]]])
 
 (defn kontakt-component []
@@ -181,6 +193,7 @@
 (def ^:private toc-sections
   [[about/section-id :about/title about/section]
    [login-variants-id :help/login-variants login-variants-component]
+   [speaking-urls-id :help/speaking-urls speaking-urls-component]
    [prefix-examples-id :help/prefix-examples prefix-examples-component]
    ["help-references" :help/references references-component]
    ["help-contact" :help/contact kontakt-component]])

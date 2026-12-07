@@ -15,7 +15,6 @@
     [secretary.core :as secretary :include-macros true :refer [defroute]]
     ))
 
-(def github-repo-url "https://github.com/Madek/madek-exporter")
 (def zhdk-url "https://zhdk.medienarchiv.ch/")
 
 (def burger-menu-open* (atom false))
@@ -183,8 +182,7 @@
       [external-link zhdk-url
        [zhdk-logo]
        {:class "navbar-brand navbar-brand-logo"}]
-      [external-link github-repo-url "Madek-Exporter"
-       {:class "navbar-brand"}]]
+      [:span.navbar-brand "Madek-Exporter"]]
      [:ul.nav.navbar-nav.navbar-status
       [connection/status-icon-component]]
      [:ul.nav.navbar-nav.navbar-language

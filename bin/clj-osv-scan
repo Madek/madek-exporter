@@ -25,12 +25,11 @@ trap cleanup EXIT
 
 cd "${PROJECT_DIR}"
 
-# Cider-CI provides Leiningen on PATH but JDK 8/11; project needs 21+ (with-java21).
-# ./bin/lein requires asdf/mise, which the security-audit job does not provide.
+# Cider-CI uses mise (trait) + with-mise / bin/lein for the pinned JDK + Leiningen.
 LEIN_LOG=$(mktemp "${TMPDIR:-/tmp}/clj-osv-scan-lein.XXXXXX")
 run_lein() {
-  if [ -x "${PROJECT_DIR}/bin/with-java21" ]; then
-    "${PROJECT_DIR}/bin/with-java21" lein "$@"
+  if [ -x "${PROJECT_DIR}/bin/with-mise" ] && [ -x "${PROJECT_DIR}/bin/lein" ]; then
+    "${PROJECT_DIR}/bin/with-mise" "${PROJECT_DIR}/bin/lein" "$@"
   elif command -v lein >/dev/null 2>&1; then
     lein "$@"
   else

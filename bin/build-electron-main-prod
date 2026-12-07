@@ -2,17 +2,13 @@
 set -euo pipefail
 
 PROJECT_DIR="$(cd -- "$(dirname "${BASH_SOURCE}")" ; cd .. > /dev/null 2>&1 && pwd -P)"
-${PROJECT_DIR}/bin/env/java-setup
-${PROJECT_DIR}/bin/env/clojure-setup
-${PROJECT_DIR}/bin/env/lein-setup
+cd "$PROJECT_DIR"
 
 rm -rf \
   app/prod/js/out_main \
   app/prod/js/main.js
 
-lein externs electron-main-prod app/prod/js/main_externs.js
-
-lein cljsbuild once electron-main-prod
+./bin/lein externs electron-main-prod app/prod/js/main_externs.js
+./bin/lein cljsbuild once electron-main-prod
 
 rm -rf app/prod/js/out_main app/prod/js/main.js.map
-

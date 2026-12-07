@@ -8,7 +8,7 @@ The **shipped app version** is the first entry in `releases.yml`. Run `bundle ex
 
 ## Setup
 
-Requires `mise` (Java 21, Node 22, Ruby), Git, and npm. Leiningen is invoked via `./bin/lein` (mise does not manage `lein` itself).
+Requires `mise` (pins in `.tool-versions`: Java 21, Node 22, Ruby, Leiningen), Git, and npm. Cider uses the `mise` trait and `bin/env/*-setup` (same style as leihs/Madek).
 
 ```zsh
 mise install
@@ -16,6 +16,8 @@ git submodule update --init --recursive vendor
 npm install
 bundle install
 ```
+
+Use `./bin/with-mise …` or `./bin/lein` so shims resolve the pinned versions.
 
 ## Build and run
 
@@ -82,7 +84,7 @@ npm run test:login
 Local JVM Basic Auth / path-sanitization unit tests:
 
 ```zsh
-./bin/with-java21 lein with-profile test test :only madek.exporter.http-auth-test
+./bin/with-mise ./bin/lein with-profile test test :only madek.exporter.http-auth-test
 ```
 
 Playwright Electron UI tests (starts fake server automatically; uses `app/dev`):

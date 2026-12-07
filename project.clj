@@ -99,7 +99,8 @@
 
              :test {:test-paths ["jvm_main/test"]
                     ;; progress.cljc is shared with the Electron download view
-                    :source-paths ["jvm_main/src" "electron_front/src/all"]}
+                    :source-paths ["jvm_main/src" "electron_front/src/all"]
+                    :resource-paths ["jvm_main/test/resources"]}
 
              :uberjar {
                        :prep-tasks ["compile"]

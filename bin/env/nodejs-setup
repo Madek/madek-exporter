@@ -1,13 +1,30 @@
 #!/usr/bin/env bash
 set -euo pipefail
-set -x
 
 PROJECT_DIR="$(cd -- "$(dirname "${BASH_SOURCE}")" ; cd ../.. > /dev/null 2>&1 && pwd -P)"
-PROJECT=madek-exporter
-PLUGIN=nodejs
-PLUGIN_URL=https://github.com/asdf-vm/asdf-nodejs.git
 
-source $PROJECT_DIR/bin/env/asdf-helper.bash
-asdf-update-plugin
+# shellcheck disable=SC1091
+source "$PROJECT_DIR/bin/env/project.sh"
+# shellcheck disable=SC1091
+source "$PROJECT_DIR/bin/env/select-tool-versions-manager"
+
+case "$TOOL_VERSIONS_MANAGER" in
+  asdf|asdf-vm)
+    echo "Setting up nodejs via asdf"
+    ASDF_PLUGIN=nodejs
+    ASDF_PLUGIN_URL=https://github.com/asdf-vm/asdf-nodejs.git
+    # shellcheck disable=SC1091
+    source "$PROJECT_DIR/bin/env/asdf-helper.bash"
+    asdf-update-plugin
+    ;;
+  mise)
+    echo "Setting up nodejs via mise"
+    mise install nodejs
+    ;;
+  *)
+    echo "ERROR: Unsupported TOOL_VERSIONS_MANAGER: $TOOL_VERSIONS_MANAGER" >&2
+    exit 1
+    ;;
+esac
 
 # vi: ft=sh

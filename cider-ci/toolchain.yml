@@ -1,17 +1,56 @@
-# Node 22: bin/with-node22. Java 21: bin/with-java21 (vendor Temurin or download).
+# mise style (leihs/Madek): trait mise + bin/env/*-setup from .tool-versions.
+# exclusive_executor_resource names stay asdf-* so installs serialize on shared caches.
 scripts:
+  install-java:
+    exclusive_executor_resource: asdf-java
+    body: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      ./bin/env/java-setup
+  install-node:
+    exclusive_executor_resource: asdf-nodejs
+    body: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      ./bin/env/nodejs-setup
+  install-lein:
+    exclusive_executor_resource: asdf-lein
+    body: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      ./bin/env/lein-setup
   check-node-toolchain:
     body: |
+      #!/usr/bin/env bash
       set -euo pipefail
-      ./bin/with-node22
+      ./bin/with-mise node -v
+      ./bin/with-mise npm -v
+    start_when:
+      node installed:
+        script_key: install-node
   check-java-toolchain:
     body: |
+      #!/usr/bin/env bash
       set -euo pipefail
-      ./bin/with-java21
+      ./bin/with-mise java -version
+    start_when:
+      java installed:
+        script_key: install-java
+  check-lein-toolchain:
+    body: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      ./bin/with-mise ./bin/lein version
+    start_when:
+      lein installed:
+        script_key: install-lein
+      java toolchain is ready:
+        script_key: check-java-toolchain
   install-npm-packages:
     body: |
+      #!/usr/bin/env bash
       set -euo pipefail
-      ./bin/with-node22 npm install
+      ./bin/with-mise npm ci
     start_when:
       node toolchain is ready:
         script_key: check-node-toolchain

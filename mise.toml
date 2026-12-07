@@ -1,10 +1,4 @@
+# Tool pins live in `.tool-versions` (leihs / Madek mise style).
+# Cider tasks use `traits: { mise: true }` and `bin/env/*-setup`.
 [settings]
-legacy_version_file = false
-# `.tool-versions` pins `lein` for asdf (bin/env/lein-setup); mise has no tool by that name.
-disable_tools = ["lein"]
-
-[tools]
-java = "temurin-21.0.11+10.0.LTS"
-node = "22.12.0"
-ruby = "3.3.8"
-osv-scanner = "2.4.0"
+legacy_version_file = true

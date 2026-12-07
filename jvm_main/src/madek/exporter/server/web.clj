@@ -19,6 +19,7 @@
    [madek.exporter.export.compare :as export-compare]
    [madek.exporter.export.meta-data-schema :as export-meta-data-schema]
    [madek.exporter.export.meta-keys :as export-meta-keys]
+   [madek.exporter.export.resolve-entity-url :as resolve-entity-url]
    [madek.exporter.export.control :as control]
    [madek.exporter.perf-log :as perf-log]
    [madek.exporter.request-log :as request-log]
@@ -53,19 +54,41 @@
         (throw e)
         (throw e)))))
 
-(defn download-step1
-  "Resolve entity title via Madek `/api` (JSON-ROA) only — independent of
-  export `:api-mode` (including `:both` / api + api-v2)."
+(defn resolve-download-url
+  "Resolve speaking/custom Madek URLs to permanent UUID URLs via HTML grep."
   [request]
   (catcher/snatch
    {:return-fn (fn [e]
-                 {:status (if (= :invalid-target-directory (:type (ex-data e))) 422 500)
+                 {:status (if (= :resolve-entity-url-failed (:type (ex-data e))) 422 500)
                   :body (client-error-body e)})}
-   (let [id (-> request :body :entity-id)
-         target-dir (coerce-target-directory! (-> request :body :target-directory))
-         entity-type (case (-> request :body :entity-type)
+   (let [resolved (resolve-entity-url/resolve-url (-> request :body :url))]
+     {:status 200
+      :body (-> resolved
+                (update :entity-type name))})))
+
+(defn download-step1
+  "Resolve entity title via Madek `/api` (JSON-ROA) only — independent of
+  export `:api-mode` (including `:both` / api + api-v2).
+
+  Accepts UUID URLs or speaking URLs (resolved via HTML before the API call)."
+  [request]
+  (catcher/snatch
+   {:return-fn (fn [e]
+                 {:status (cond
+                            (= :invalid-target-directory (:type (ex-data e))) 422
+                            (= :resolve-entity-url-failed (:type (ex-data e))) 422
+                            :else 500)
+                  :body (client-error-body e)})}
+   (let [body (:body request)
+         resolved (resolve-entity-url/resolve-url
+                   (or (:uuid-url body) (:url body)))
+         id (:entity-id resolved)
+         entity-type (case (name (:entity-type resolved))
                        "entry" :media-entry
-                       "set" :collection)
+                       "set" :collection
+                       (throw (ex-info "Unknown entity type"
+                                       {:type :resolve-entity-url-failed})))
+         target-dir (coerce-target-directory! (:target-directory body))
          entity (-> (roa/get-root (str (-> @state/db :connection :url) "/api")
                                   :default-conn-opts (state/connection-http-options)
                                   :default-middleware perf-log/middleware)
@@ -85,7 +108,9 @@
                 {:title title
                  :uuid id
                  :type entity-type
-                 :url (-> request :body :url)}
+                 :url (:uuid-url resolved)
+                 :speaking-url (or (:speaking-url body)
+                                   (when (:speaking resolved) (:url resolved)))}
                 target-dir)
          {:status 204}))))
 
@@ -366,6 +391,8 @@
   (POST "/download/compare" _ #'compare-download-data)
 
   (POST "/download/step1" _ #'download-step1)
+
+  (POST "/download/resolve-url" _ #'resolve-download-url)
 
   (GET "/download/prefix-options" _ #'prefix-options/handler)
 

@@ -65,6 +65,9 @@ test('help: toc on the left shows the selected section', async ({ page }) => {
   await toc.getByRole('link', { name: 'References' }).click();
   await expect(content.getByRole('heading', { name: 'References' })).toBeVisible();
   await expect(content.getByRole('heading', { name: 'About the Madek-Exporter' })).toHaveCount(0);
+  await expect(
+    content.getByRole('link', { name: 'github.com/Madek/madek-exporter', exact: true }),
+  ).toHaveAttribute('href', 'https://github.com/Madek/madek-exporter');
 
   await toc.locator('button.toc-toggle').click();
   await expect(toc.getByRole('heading', { name: 'Contents' })).toHaveCount(0);
@@ -143,7 +146,7 @@ test('language: switch through all locales and back to EN', async ({ page }) => 
 
 test('menu: narrow width uses two rows', async ({ page }) => {
   const brand = page.locator('.navbar-header');
-  const appName = page.getByRole('link', { name: 'Madek-Exporter', exact: true });
+  const appName = page.locator('.navbar-header .navbar-brand:not(.navbar-brand-logo)');
   const pages = page.locator('ul.navbar-pages');
   const burger = page.locator('li.burger-menu');
   const status = page.locator('li.connection-status');
@@ -156,6 +159,8 @@ test('menu: narrow width uses two rows', async ({ page }) => {
   const wideBurger = await burger.boundingBox();
   expect(Math.abs(wideBrand.y - widePages.y)).toBeLessThan(20);
   await expect(appName).toBeVisible();
+  await expect(appName).toHaveText('Madek-Exporter');
+  await expect(page.getByRole('link', { name: 'Madek-Exporter', exact: true })).toHaveCount(0);
   expect(Math.abs(wideLanguage.y - wideBurger.y)).toBeLessThan(20);
   expect(wideBurger.x).toBeGreaterThan(wideLanguage.x);
 

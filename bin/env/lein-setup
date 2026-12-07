@@ -2,11 +2,42 @@
 set -euo pipefail
 
 PROJECT_DIR="$(cd -- "$(dirname "${BASH_SOURCE}")" ; cd ../.. > /dev/null 2>&1 && pwd -P)"
-PROJECT=madek-exporter
-PLUGIN=lein
-PLUGIN_URL=https://github.com/miorimmax/asdf-lein
 
-source $PROJECT_DIR/bin/env/asdf-helper.bash
-asdf-update-plugin
+# shellcheck disable=SC1091
+source "$PROJECT_DIR/bin/env/project.sh"
+# shellcheck disable=SC1091
+source "$PROJECT_DIR/bin/env/select-tool-versions-manager"
+
+case "$TOOL_VERSIONS_MANAGER" in
+  asdf|asdf-vm)
+    echo "Setting up lein via asdf (plugin lein; version from .tool-versions leiningen)"
+    ASDF_PLUGIN=lein
+    ASDF_PLUGIN_URL=https://github.com/miorimmax/asdf-lein
+    # shellcheck disable=SC1091
+    source "$PROJECT_DIR/bin/env/asdf-helper.bash"
+    asdf-load
+    if ! asdf plugin list | grep -q '^lein$'; then
+      asdf plugin add lein "$ASDF_PLUGIN_URL"
+    else
+      asdf plugin update lein
+    fi
+    cd "$PROJECT_DIR"
+    LEIN_VER="$(awk '$1 == "leiningen" || $1 == "lein" { print $2; exit }' .tool-versions)"
+    if [[ -n "${LEIN_VER}" ]]; then
+      asdf install lein "$LEIN_VER"
+      export ASDF_LEIN_VERSION="$LEIN_VER"
+    else
+      asdf install lein
+    fi
+    ;;
+  mise)
+    echo "Setting up leiningen via mise"
+    mise install leiningen
+    ;;
+  *)
+    echo "ERROR: Unsupported TOOL_VERSIONS_MANAGER: $TOOL_VERSIONS_MANAGER" >&2
+    exit 1
+    ;;
+esac
 
 # vi: ft=sh

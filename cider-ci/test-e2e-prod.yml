@@ -17,22 +17,20 @@ trial_attachments:
     include_match: 'logs\/.+\.log$'
     content_type: text/plain
 traits:
-  JDK: true
-  Leiningen: true
-  nodejs: true
+  mise: true
 scripts:
   build-prod-electron:
     timeout: 45 Minutes
     body: |
       #!/usr/bin/env bash
       set -euo pipefail
-      ./bin/with-java21 ./bin/with-node22 ./bin/build-electron-prod
-      ./bin/with-java21 ./bin/build-jvm-main-prod
+      ./bin/with-mise ./bin/build-electron-prod
+      ./bin/with-mise ./bin/build-jvm-main-prod
     start_when:
       install-npm-packages has passed:
         script_key: install-npm-packages
-      java toolchain is ready:
-        script_key: check-java-toolchain
+      lein toolchain is ready:
+        script_key: check-lein-toolchain
   test-e2e-prod:
     timeout: 20 Minutes
     body: |
@@ -43,7 +41,7 @@ scripts:
         source .tools/sysroot-env.sh
       fi
       CI=1 MADEK_E2E_APP=prod MADEK_E2E_PROD=1 \
-        ./bin/with-java21 ./bin/with-node22 ./bin/test-e2e -- tests/e2e/prod-smoke.spec.js
+        ./bin/with-mise ./bin/test-e2e -- tests/e2e/prod-smoke.spec.js
     start_when:
       missing libs installed:
         script_key: install-missing-libs

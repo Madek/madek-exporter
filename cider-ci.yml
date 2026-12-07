@@ -8,10 +8,9 @@ jobs:
     context:
       tasks:
         build:
-          # No desktop/wine traits. Ruby via asdf (exclusive_executor_resource in bundle-script).
+          # No desktop/wine traits. Ruby via mise (exclusive_executor_resource in bundle-script).
           traits:
-            asdf: true
-            asdf-ruby: true
+            mise: true
           scripts:
             include:
               - cider-ci/bundle-script.yml
@@ -40,27 +39,25 @@ jobs:
       tasks:
         scan:
           traits:
-            JDK: true
-            Leiningen: true
-            nodejs: true
+            mise: true
+          include:
+            - cider-ci/toolchain.yml
           scripts:
             scan:
               timeout: 20 Minutes
+              start_when:
+                lein toolchain is ready:
+                  script_key: check-lein-toolchain
+                node toolchain is ready:
+                  script_key: check-node-toolchain
               body: |
                 #!/usr/bin/env bash
                 set -euo pipefail
-                OSV_SCANNER_VERSION=2.4.0
-                if ! command -v osv-scanner >/dev/null 2>&1; then
-                  OSV_BIN_DIR="$(mktemp -d)"
-                  curl -fsSL \
-                    "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_amd64" \
-                    -o "${OSV_BIN_DIR}/osv-scanner"
-                  chmod +x "${OSV_BIN_DIR}/osv-scanner"
-                  export PATH="${OSV_BIN_DIR}:${PATH}"
-                fi
+                # osv-scanner pin is in .tool-versions; install if missing on PATH.
+                ./bin/with-mise bash -c 'command -v osv-scanner >/dev/null || mise install osv-scanner'
                 # Fail the job on audit findings (exit 1). Use osv-scanner.toml
                 # ignores for accepted exceptions.
-                ./bin/with-java21 ./bin/security-audit
+                ./bin/with-mise ./bin/security-audit
 
   tests:
     name: All tests

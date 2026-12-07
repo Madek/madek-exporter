@@ -5,6 +5,7 @@
     [madek.app.front.bridge :as bridge]
     [madek.app.front.help :as help]
     [madek.app.front.utils :refer [str keyword deep-merge presence]]
+    [madek.app.front.utils.madek-url :as madek-url]
     [madek.app.front.i18n :as i18n]
     [madek.app.front.request :as request]
 
@@ -187,11 +188,19 @@
 
 ;;; form ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-(def default-madek-url "https://medienarchiv.zhdk.ch")
+(def default-madek-url madek-url/default-madek-url)
 
 (defn- preset-default-url! [e]
   (.preventDefault e)
   (update-form-data-value :url default-madek-url))
+
+(defn- ensure-default-url-when-token-set!
+  "If the user enters a token/password while the base URL is still empty,
+  fill in the default Madek URL so Connect can proceed."
+  [password]
+  (when (and (presence password)
+             (not (presence (:url @form-data))))
+    (update-form-data-value :url default-madek-url)))
 
 (defn- select-sign-in-method! [method]
   (update-form-data-value :sign-in-method method))
@@ -276,8 +285,10 @@
                        :token (i18n/t :connection/token-placeholder)
                        (i18n/t :connection/password-placeholder))
         :value (:password @form-data)
-        :on-change #(update-form-data-value
-                      :password (-> % .-target .-value presence))}]
+        :on-change (fn [e]
+                     (let [password (-> e .-target .-value presence)]
+                       (update-form-data-value :password password)
+                       (ensure-default-url-when-token-set! password)))}]
       [:span.input-group-btn
        [:button.btn.btn-default
         {:type "button"

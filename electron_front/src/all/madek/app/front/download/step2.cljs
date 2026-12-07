@@ -187,9 +187,16 @@
                                                    :api-mode api-mode
                                                    :status :failed})))))})))))))
 
+(defn- prefix-meta-key-selected? []
+  (boolean (presence (-> @form-data* :prefix_meta_key))))
+
 (defn- choose-prefix [meta-key-id]
-  (set-value :prefix_meta_key (or meta-key-id ""))
-  (reset! prefix-dropdown-open* false))
+  (let [key (or meta-key-id "")]
+    (set-value :prefix_meta_key key)
+    (when-not (presence key)
+      (set-value :prefix_dashes false)
+      (set-value :prefix_initials false))
+    (reset! prefix-dropdown-open* false)))
 
 (defn- selected-option []
   (let [selected (presence (-> @form-data* :prefix_meta_key))]
@@ -315,7 +322,7 @@
          [:th (i18n/t :download/available-prefixes-value)]
          [:th (i18n/t :download/available-prefixes-folder-name)]]]
        [:tbody
-        (when (and (empty? term) (not @only-with-value*))
+        (when (empty? term)
           [:tr.no-prefix {:class (when-not selected "info")
                           :role "option"
                           :aria-selected (not selected)
@@ -430,18 +437,21 @@
   (when (= "Escape" (.-key e))
     (reset! prefix-dropdown-open* false)))
 
-(defn- prefix-format-checkbox [k label]
+(defn- prefix-format-checkbox [k label disabled?]
   [:div.checkbox
-   [:label
+   [:label {:class (when disabled? "text-muted")}
     [:input {:type :checkbox
+             :disabled disabled?
              :checked (boolean (get @form-data* k))
-             :on-change #(set-value k (not (get @form-data* k)))}]
+             :on-change #(when-not disabled?
+                           (set-value k (not (get @form-data* k))))}]
     " " (i18n/t label)]])
 
 (defn- prefix-format-options []
-  [:div.prefix-format-options
-   [prefix-format-checkbox :prefix_dashes :download/prefix-dashes]
-   [prefix-format-checkbox :prefix_initials :download/prefix-initials]])
+  (let [disabled? (not (prefix-meta-key-selected?))]
+    [:div.prefix-format-options
+     [prefix-format-checkbox :prefix_dashes :download/prefix-dashes disabled?]
+     [prefix-format-checkbox :prefix_initials :download/prefix-initials disabled?]]))
 
 (defn- prefix-picker-render []
   (let [status (:status @prefix-options*)

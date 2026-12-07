@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-# CI provides lein + Java 21 on PATH (bin/with-java21); locally bin/lein sets up asdf/mise.
+# Prefer ./bin/lein (mise/asdf via bin/env/*-setup). Override with LEIN=… if needed.
 LEIN="${LEIN:-${ROOT}/bin/lein}"
 export FAKE_MADEK_API_TOKEN="${FAKE_MADEK_API_TOKEN:-test-token}"
 

@@ -98,6 +98,27 @@ test('form: base URL empty until label clicked', async ({ page }) => {
   await expect(urlInput).toHaveValue(defaultMadekPresetUrl);
 });
 
+test('form: entering token with empty URL presets default Madek URL', async ({ page }) => {
+  const urlInput = page.locator('input.url');
+  await expect(urlInput).toHaveValue('');
+  await page.locator('input.password').fill(fakeToken);
+  await expect(urlInput).toHaveValue(defaultMadekPresetUrl);
+});
+
+test('form: Token overview help uses form URL, not JVM staging default', async ({ page }) => {
+  const madekHost = 'https://medienarchiv.zhdk.ch';
+  await fillConnectionUrl(page, madekHost);
+
+  const info = page.locator('.sign-in-info');
+  await info.locator('.glyphicon-info-sign').hover();
+  const tokensLink = info.locator('.sign-in-info-panel a', {
+    hasText: /Token overview|Token-Übersicht/i,
+  });
+  await expect(tokensLink).toBeVisible();
+  await expect(tokensLink).toHaveAttribute('href', `${madekHost}/my/tokens`);
+  await expect(tokensLink).not.toHaveAttribute('href', /staging\.madek/);
+});
+
 test('form: invalid URL disables Connect', async ({ page }) => {
   await fillConnectionUrl(page, 'not-a-valid-url');
   await page.locator('input.password').fill(fakeToken);

@@ -1,0 +1,42 @@
+set -euo pipefail
+
+ENV_DIR="$(cd -- "$(dirname "${BASH_SOURCE}")"; cd . > /dev/null 2>&1 && pwd -P)"
+
+# Prefer mise when available (Cider trait: mise). Override with TOOL_VERSIONS_MANAGER=asdf.
+if type "mise" &> /dev/null && [ -z "${TOOL_VERSIONS_MANAGER:-}" ]; then
+  export TOOL_VERSIONS_MANAGER="mise"
+fi
+
+if [ -z "${TOOL_VERSIONS_MANAGER:-}" ]; then
+  export TOOL_VERSIONS_MANAGER="asdf"
+fi
+
+case "$TOOL_VERSIONS_MANAGER" in
+  asdf|asdf-vm)
+    source "$ENV_DIR/asdf-helper.bash"
+    if declare -F asdf-load >/dev/null 2>&1; then
+      asdf-load
+    fi
+    echo "Using asdf as TOOL_VERSIONS_MANAGER"
+    ;;
+  mise)
+    if type "mise" &> /dev/null; then
+      echo "Using mise $(mise --version | head -n 1) as TOOL_VERSIONS_MANAGER"
+      # Put mise shims first: a shim resolves the pin for the current directory
+      # when invoked (unlike `mise activate`, which freezes the activate-time dir).
+      MISE_SHIMS_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/shims"
+      if [[ ":$PATH:" != *":$MISE_SHIMS_DIR:"* ]]; then
+        export PATH="$MISE_SHIMS_DIR:$PATH"
+      fi
+    else
+      echo "ERROR: mise is not installed but TOOL_VERSIONS_MANAGER is set to 'mise'" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "ERROR: Unsupported TOOL_VERSIONS_MANAGER: $TOOL_VERSIONS_MANAGER" >&2
+    exit 1
+    ;;
+esac
+
+# vim: set ft=sh

@@ -20,21 +20,19 @@ trial_attachments:
     include_match: 'logs\/.+\.log$'
     content_type: text/plain
 traits:
-  JDK: true
-  Leiningen: true
-  nodejs: true
+  mise: true
 scripts:
   build-dev-app:
     timeout: 30 Minutes
     body: |
       #!/usr/bin/env bash
       set -euo pipefail
-      ./bin/with-java21 ./bin/with-node22 ./bin/build-electron-dev
+      ./bin/with-mise ./bin/build-electron-dev
     start_when:
       install-npm-packages has passed:
         script_key: install-npm-packages
-      java toolchain is ready:
-        script_key: check-java-toolchain
+      lein toolchain is ready:
+        script_key: check-lein-toolchain
   test-e2e:
     timeout: 20 Minutes
     body: |
@@ -44,7 +42,7 @@ scripts:
         # shellcheck disable=SC1091
         source .tools/sysroot-env.sh
       fi
-      CI=1 ./bin/with-java21 ./bin/with-node22 ./bin/test-e2e
+      CI=1 ./bin/with-mise ./bin/test-e2e
     start_when:
       missing libs installed:
         script_key: install-missing-libs
