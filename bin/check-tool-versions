@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Verify tools on PATH match pins in .tool-versions. Extra diagnostics for Cider.
+set -euo pipefail
+
+PROJECT_DIR="$(cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+cd "$PROJECT_DIR"
+
+log() { printf '[check-tool-versions] %s\n' "$*"; }
+fail() { log "ERROR: $*"; exit 1; }
+
+pin() {
+  awk -v name="$1" '$1 == name { print $2; exit }' .tool-versions
+}
+
+log "===== environment ====="
+log "pwd=$(pwd)"
+log "hostname=$(hostname 2>/dev/null || true)"
+log "uname=$(uname -a 2>/dev/null || true)"
+log "whoami=$(whoami 2>/dev/null || true)"
+log "SHELL=${SHELL:-}"
+log "HOME=${HOME:-}"
+log "PATH=${PATH}"
+log "TOOL_VERSIONS_MANAGER=${TOOL_VERSIONS_MANAGER:-<unset>}"
+log "CIDER_CI=${CIDER_CI:-<unset>}"
+log "CIDER_CI_TREE_ID=${CIDER_CI_TREE_ID:-<unset>}"
+log "CIDER_CI_TRIAL_ID=${CIDER_CI_TRIAL_ID:-<unset>}"
+log "CIDER_CI_WORKING_DIR=${CIDER_CI_WORKING_DIR:-<unset>}"
+
+log "===== .tool-versions ====="
+cat -n .tool-versions
+
+log "===== mise / asdf availability ====="
+if command -v mise >/dev/null 2>&1; then
+  log "mise: $(command -v mise)"
+  mise --version 2>&1 | while IFS= read -r line; do log "  mise: $line"; done || true
+  log "mise which (best effort):"
+  for t in java node npm ruby lein osv-scanner; do
+    log "  which $t -> $(mise which "$t" 2>/dev/null || echo '<missing>')"
+  done
+else
+  log "mise: NOT on PATH"
+fi
+if command -v asdf >/dev/null 2>&1; then
+  log "asdf: $(command -v asdf) ($(asdf --version 2>/dev/null || true))"
+else
+  log "asdf: NOT on PATH"
+fi
+
+log "===== activate project toolchain (select-tool-versions-manager) ====="
+# shellcheck disable=SC1091
+source "$PROJECT_DIR/bin/env/select-tool-versions-manager"
+log "TOOL_VERSIONS_MANAGER=${TOOL_VERSIONS_MANAGER}"
+log "PATH after activate=${PATH}"
+
+log "===== command -v after activate ====="
+for t in java javac node npm ruby lein osv-scanner; do
+  if command -v "$t" >/dev/null 2>&1; then
+    log "  $t -> $(command -v "$t")"
+  else
+    log "  $t -> <not found>"
+  fi
+done
+
+status=0
+
+check_contains() {
+  local label=$1 expected=$2 actual=$3
+  log "check ${label}: expected contains '${expected}', actual='${actual}'"
+  if [[ "${actual}" == *"${expected}"* ]]; then
+    log "  OK ${label}"
+  else
+    log "  FAIL ${label}"
+    status=1
+  fi
+}
+
+log "===== version checks vs .tool-versions ====="
+
+JAVA_PIN="$(pin java)"
+NODE_PIN="$(pin nodejs)"
+RUBY_PIN="$(pin ruby)"
+LEIN_PIN="$(pin leiningen)"
+OSV_PIN="$(pin osv-scanner)"
+
+log "pins: java=${JAVA_PIN} nodejs=${NODE_PIN} ruby=${RUBY_PIN} leiningen=${LEIN_PIN} osv-scanner=${OSV_PIN}"
+
+if command -v java >/dev/null 2>&1; then
+  JAVA_OUT="$(java -version 2>&1 || true)"
+  log "java -version:"
+  printf '%s\n' "${JAVA_OUT}" | while IFS= read -r line; do log "  $line"; done
+  # Pin is like temurin-21.0.11+10.0.LTS — require major 21 and 21.0.11 in output.
+  JAVA_VER="$(printf '%s\n' "${JAVA_OUT}" | awk -F '"' '/version/ { print $2; exit }')"
+  check_contains "java major" "21" "${JAVA_VER}"
+  check_contains "java 21.0.11" "21.0.11" "${JAVA_VER}"
+else
+  log "FAIL java not on PATH"
+  status=1
+fi
+
+if command -v node >/dev/null 2>&1; then
+  NODE_OUT="$(node -v 2>&1 || true)"
+  NPM_OUT="$(npm -v 2>&1 || true)"
+  log "node -v -> ${NODE_OUT}"
+  log "npm -v -> ${NPM_OUT}"
+  check_contains "nodejs" "v${NODE_PIN}" "${NODE_OUT}"
+else
+  log "FAIL node not on PATH"
+  status=1
+fi
+
+if command -v ruby >/dev/null 2>&1; then
+  RUBY_OUT="$(ruby -v 2>&1 || true)"
+  log "ruby -v -> ${RUBY_OUT}"
+  check_contains "ruby" "${RUBY_PIN}" "${RUBY_OUT}"
+else
+  log "FAIL ruby not on PATH"
+  status=1
+fi
+
+if command -v lein >/dev/null 2>&1; then
+  LEIN_OUT="$(lein version 2>&1 || true)"
+  log "lein version:"
+  printf '%s\n' "${LEIN_OUT}" | while IFS= read -r line; do log "  $line"; done
+  check_contains "leiningen" "${LEIN_PIN}" "${LEIN_OUT}"
+else
+  log "FAIL lein not on PATH"
+  status=1
+fi
+
+if command -v osv-scanner >/dev/null 2>&1; then
+  OSV_OUT="$(osv-scanner --version 2>&1 || true)"
+  log "osv-scanner --version -> ${OSV_OUT}"
+  check_contains "osv-scanner" "${OSV_PIN}" "${OSV_OUT}"
+else
+  log "FAIL osv-scanner not on PATH (optional for most jobs; failing this check branch)"
+  status=1
+fi
+
+log "===== done (exit ${status}) ====="
+exit "${status}"

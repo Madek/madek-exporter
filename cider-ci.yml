@@ -1,116 +1,106 @@
+# Temporary branch: only verify .tool-versions via mise (no full build/test).
 jobs:
-  check-releases-file-is-up-to-date:
-    name: Check if app/prod/releases.json is up to date
+  tool-versions:
+    name: Check .tool-versions (mise)
     run_when:
-      on any branch:
+      on this test branch:
         type: branch
-        include_match: ^.*$
+        include_match: ^mr/cider-mise-tool-versions-check$
     context:
       tasks:
-        build:
-          # No desktop/wine traits. Ruby via mise (exclusive_executor_resource in bundle-script).
+        check:
           traits:
             mise: true
           scripts:
-            include:
-              - cider-ci/bundle-script.yml
-            check:
-              start_when:
-                bundle has passed:
-                  script_key: bundle
-              body: |
-                #!/usr/bin/env bash
-                set -euo pipefail
-                ./bin/env/ruby-setup
-                bundle exec ./bin/update-releases
-                git diff --stat --exit-code -- \
-                  app/prod/releases.json \
-                  package.json \
-                  package-lock.json \
-                  project.clj
-
-  security-audit:
-    name: Security audit (npm + OSV)
-    run_when:
-      on any branch:
-        type: branch
-        include_match: ^.*$
-    context:
-      tasks:
-        scan:
-          traits:
-            mise: true
-          include:
-            - cider-ci/toolchain.yml
-          scripts:
-            scan:
+            install-java:
+              exclusive_executor_resource: asdf-java
               timeout: 20 Minutes
-              start_when:
-                lein toolchain is ready:
-                  script_key: check-lein-toolchain
-                node toolchain is ready:
-                  script_key: check-node-toolchain
               body: |
                 #!/usr/bin/env bash
-                set -euo pipefail
-                # osv-scanner pin is in .tool-versions; install if missing on PATH.
-                ./bin/with-mise bash -c 'command -v osv-scanner >/dev/null || mise install osv-scanner'
-                # Fail the job on audit findings (exit 1). Use osv-scanner.toml
-                # ignores for accepted exceptions.
-                ./bin/with-mise ./bin/security-audit
-
-  tests:
-    name: All tests
-    run_when:
-      on any branch:
-        type: branch
-        include_match: ^.*$
-    context:
-      tasks:
-        fake-api-and-jvm:
-          name: Fake Madek API auth matrix + JVM connect tests
-          include:
-            - cider-ci/test-login-api.yml
-        playwright:
-          name: End2End-Tests
-          include:
-            - cider-ci/test-login-e2e.yml
-        playwright-prod:
-          name: End2End-Tests (prod advanced build)
-          include:
-            - cider-ci/test-e2e-prod.yml
-
-  build:
-    name: Build the App
-    depends_on: &BUILD_DEPS
-      releases file is up to date:
-        type: job
-        job_key: check-releases-file-is-up-to-date
-        states: [passed]
-      all tests have passed:
-        type: job
-        job_key: tests
-        states: [passed]
-    run_when: *BUILD_DEPS
-    context:
-      tasks:
-        build:
-          include:
-            - cider-ci/build-and-test.yml
-          scripts:
-            prepare-release-infos:
-              start_when:
-                build-linux has passed:
-                  script_key: build-linux
-                build-linux-arm64 has passed:
-                  script_key: build-linux-arm64
-                build-windows has passed:
-                  script_key: build-windows
-                build-mac-os has passed:
-                  script_key: build-mac-os
-                build-mac-os-arm64 has passed:
-                  script_key: build-mac-os-arm64
+                set -euxo pipefail
+                echo "[cider] install-java start $(date -Is)"
+                echo "[cider] pwd=$(pwd) PATH=$PATH"
+                command -v mise && mise --version
+                ./bin/env/java-setup
+                ./bin/with-mise java -version
+                echo "[cider] install-java done $(date -Is)"
+            install-node:
+              exclusive_executor_resource: asdf-nodejs
+              timeout: 20 Minutes
+              body: |
+                #!/usr/bin/env bash
+                set -euxo pipefail
+                echo "[cider] install-node start $(date -Is)"
+                echo "[cider] pwd=$(pwd) PATH=$PATH"
+                command -v mise && mise --version
+                ./bin/env/nodejs-setup
+                ./bin/with-mise node -v
+                ./bin/with-mise npm -v
+                echo "[cider] install-node done $(date -Is)"
+            install-ruby:
+              exclusive_executor_resource: asdf-ruby
+              timeout: 30 Minutes
+              body: |
+                #!/usr/bin/env bash
+                set -euxo pipefail
+                echo "[cider] install-ruby start $(date -Is)"
+                echo "[cider] pwd=$(pwd) PATH=$PATH"
+                command -v mise && mise --version
+                # Install ruby only (skip bundle for this smoke job).
+                # shellcheck disable=SC1091
+                source ./bin/env/project.sh
+                # shellcheck disable=SC1091
+                source ./bin/env/select-tool-versions-manager
+                mise install ruby
+                ./bin/with-mise ruby -v
+                echo "[cider] install-ruby done $(date -Is)"
+            install-lein:
+              exclusive_executor_resource: asdf-lein
+              timeout: 20 Minutes
+              body: |
+                #!/usr/bin/env bash
+                set -euxo pipefail
+                echo "[cider] install-lein start $(date -Is)"
+                echo "[cider] pwd=$(pwd) PATH=$PATH"
+                command -v mise && mise --version
+                ./bin/env/lein-setup
+                ./bin/with-mise lein version
+                echo "[cider] install-lein done $(date -Is)"
+            install-osv-scanner:
+              exclusive_executor_resource: asdf-osv-scanner
               timeout: 10 Minutes
               body: |
-                set -euo pipefail
-                ./bin/prepare-release-infos
+                #!/usr/bin/env bash
+                set -euxo pipefail
+                echo "[cider] install-osv-scanner start $(date -Is)"
+                echo "[cider] pwd=$(pwd) PATH=$PATH"
+                command -v mise && mise --version
+                # shellcheck disable=SC1091
+                source ./bin/env/select-tool-versions-manager
+                mise install osv-scanner
+                ./bin/with-mise osv-scanner --version
+                echo "[cider] install-osv-scanner done $(date -Is)"
+            verify:
+              timeout: 10 Minutes
+              start_when:
+                java installed:
+                  script_key: install-java
+                node installed:
+                  script_key: install-node
+                ruby installed:
+                  script_key: install-ruby
+                lein installed:
+                  script_key: install-lein
+                osv-scanner installed:
+                  script_key: install-osv-scanner
+              body: |
+                #!/usr/bin/env bash
+                set -euxo pipefail
+                echo "[cider] verify start $(date -Is)"
+                echo "[cider] ===== trial env ====="
+                env | sort | sed -n '1,200p'
+                echo "[cider] ===== .tool-versions ====="
+                cat -n .tool-versions
+                chmod +x ./bin/check-tool-versions
+                ./bin/with-mise ./bin/check-tool-versions
+                echo "[cider] verify done $(date -Is)"
