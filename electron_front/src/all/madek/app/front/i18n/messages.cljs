@@ -90,6 +90,14 @@
    :help/login-help "Use the Connection tab “Sign in with login and password”: put the identity (login, email, or api-client name) in the login field, and the token or password in the password field."
    :help/login-underscore " (external user; login must not contain "
    :help/login-underscore-end ")"
+   :help/info-yml "Configuration (info.yml)"
+   :help/info-yml-intro "Packaged builds ship an editable info.yml next to the JVM jar:"
+   :help/info-yml-performance-before "Use "
+   :help/info-yml-performance-after " to show or hide the Debug → Performance tab (default: true):"
+   :help/info-yml-performance-false-before "Set "
+   :help/info-yml-performance-false-after " to hide Performance."
+   :help/info-yml-debug-env-before "The environment variable "
+   :help/info-yml-debug-env-after " still forces Performance on."
    :help/references "References"
    :help/contact "Contact"
    :help/email "E-mail: "
@@ -301,8 +309,14 @@
    :debug/perf-kind "Kind"
    :debug/perf-method "Method"
    :debug/perf-status "Status"
+   :debug/perf-auth "Auth"
    :debug/perf-thread "Thread"
-   :debug/perf-empty "No requests recorded yet."})
+   :debug/perf-empty "No requests recorded yet."
+   :debug/perf-headers "Response headers"
+   :debug/perf-body "Response body"
+   :debug/perf-cloudflare-challenge "Cloudflare bot challenge (403). The client cannot pass the interactive “Just a moment…” page — try VPN or adjust Cloudflare rules for /api."
+   :debug/perf-no-details "No response headers or body were captured for this request."
+   :debug/perf-click-expand "Click a row to show response headers and body."})
 
 (def de
   {:nav/connection "Verbindungen"
@@ -391,6 +405,14 @@
    :help/login-help "Verwenden Sie den Tab Verbindung „Mit Login und Passwort anmelden“: Geben Sie die Identität (Login, E-Mail oder api-client-Name) in das Login-Feld und den Token oder das Passwort in das Passwort-Feld ein."
    :help/login-underscore " (externer Benutzer; Login darf kein "
    :help/login-underscore-end " enthalten)"
+   :help/info-yml "Konfiguration (info.yml)"
+   :help/info-yml-intro "Paketierte Builds enthalten eine editierbare info.yml neben dem JVM-Jar:"
+   :help/info-yml-performance-before "Mit "
+   :help/info-yml-performance-after " steuern Sie den Tab Debug → Performance (Standard: true):"
+   :help/info-yml-performance-false-before "Setzen Sie "
+   :help/info-yml-performance-false-after ", um Performance auszublenden."
+   :help/info-yml-debug-env-before "Die Umgebungsvariable "
+   :help/info-yml-debug-env-after " erzwingt weiterhin, dass Performance angezeigt wird."
    :help/references "Referenzen"
    :help/contact "Kontakt"
    :help/email "E-Mail: "
@@ -597,8 +619,14 @@
    :debug/perf-kind "Art"
    :debug/perf-method "Methode"
    :debug/perf-status "Status"
+   :debug/perf-auth "Auth"
    :debug/perf-thread "Thread"
-   :debug/perf-empty "Noch keine Requests aufgezeichnet."})
+   :debug/perf-empty "Noch keine Requests aufgezeichnet."
+   :debug/perf-headers "Response-Header"
+   :debug/perf-body "Response-Body"
+   :debug/perf-cloudflare-challenge "Cloudflare-Bot-Challenge (403). Der Client kann die interaktive „Just a moment…“-Seite nicht lösen — VPN nutzen oder Cloudflare-Regeln für /api anpassen."
+   :debug/perf-no-details "Für diesen Request wurden keine Response-Header oder -Bodies erfasst."
+   :debug/perf-click-expand "Zeile anklicken, um Response-Header und -Body anzuzeigen."})
 
 (def fr
   {:nav/connection "Connexion"
@@ -687,6 +715,14 @@
    :help/login-help "Utilisez l'onglet Connexion « Connexion avec login et mot de passe » : saisissez l'identité (login, e-mail ou nom api-client) dans le champ login, et le jeton ou le mot de passe dans le champ mot de passe."
    :help/login-underscore " (utilisateur externe ; le login ne doit pas contenir "
    :help/login-underscore-end ")"
+   :help/info-yml "Configuration (info.yml)"
+   :help/info-yml-intro "Les builds empaquetés fournissent un info.yml modifiable à côté du jar JVM :"
+   :help/info-yml-performance-before "Utilisez "
+   :help/info-yml-performance-after " pour afficher ou masquer l'onglet Debug → Performance (par défaut : true) :"
+   :help/info-yml-performance-false-before "Définissez "
+   :help/info-yml-performance-false-after " pour masquer Performance."
+   :help/info-yml-debug-env-before "La variable d'environnement "
+   :help/info-yml-debug-env-after " force toujours l'affichage de Performance."
    :help/references "Références"
    :help/contact "Contact"
    :help/email "E-mail : "
@@ -893,8 +929,14 @@
    :debug/perf-kind "Type"
    :debug/perf-method "Méthode"
    :debug/perf-status "Statut"
+   :debug/perf-auth "Auth"
    :debug/perf-thread "Thread"
-   :debug/perf-empty "Aucune requête enregistrée pour l'instant."})
+   :debug/perf-empty "Aucune requête enregistrée pour l'instant."
+   :debug/perf-headers "En-têtes de réponse"
+   :debug/perf-body "Corps de réponse"
+   :debug/perf-cloudflare-challenge "Challenge bot Cloudflare (403). Le client ne peut pas passer la page interactive « Just a moment… » — utilisez un VPN ou ajustez les règles Cloudflare pour /api."
+   :debug/perf-no-details "Aucun en-tête ni corps de réponse n'a été capturé pour cette requête."
+   :debug/perf-click-expand "Cliquez une ligne pour afficher les en-têtes et le corps de la réponse."})
 
 (def it
   {:nav/connection "Connessione"
@@ -983,6 +1025,14 @@
    :help/login-help "Usa la scheda Connessione «Accedi con login e password»: inserisci l'identità (login, e-mail o nome api-client) nel campo login e il token o la password nel campo password."
    :help/login-underscore " (utente esterno; il login non deve contenere "
    :help/login-underscore-end ")"
+   :help/info-yml "Configurazione (info.yml)"
+   :help/info-yml-intro "Le build pacchettizzate includono un info.yml modificabile accanto al jar JVM:"
+   :help/info-yml-performance-before "Usa "
+   :help/info-yml-performance-after " per mostrare o nascondere la scheda Debug → Performance (predefinito: true):"
+   :help/info-yml-performance-false-before "Imposta "
+   :help/info-yml-performance-false-after " per nascondere Performance."
+   :help/info-yml-debug-env-before "La variabile d'ambiente "
+   :help/info-yml-debug-env-after " forza comunque la visualizzazione di Performance."
    :help/references "Riferimenti"
    :help/contact "Contatto"
    :help/email "E-mail: "
@@ -1189,8 +1239,14 @@
    :debug/perf-kind "Tipo"
    :debug/perf-method "Metodo"
    :debug/perf-status "Stato"
+   :debug/perf-auth "Auth"
    :debug/perf-thread "Thread"
-   :debug/perf-empty "Nessuna richiesta registrata ancora."})
+   :debug/perf-empty "Nessuna richiesta registrata ancora."
+   :debug/perf-headers "Header di risposta"
+   :debug/perf-body "Corpo della risposta"
+   :debug/perf-cloudflare-challenge "Challenge bot Cloudflare (403). Il client non può superare la pagina interattiva « Just a moment… » — usa una VPN o regola Cloudflare per /api."
+   :debug/perf-no-details "Nessun header o corpo di risposta è stato acquisito per questa richiesta."
+   :debug/perf-click-expand "Clicca una riga per mostrare header e corpo della risposta."})
 
 (def es
   {:nav/connection "Conexión"
@@ -1279,6 +1335,14 @@
    :help/login-help "Usa la pestaña Conexión «Iniciar sesión con login y contraseña»: introduce la identidad (login, correo o nombre api-client) en el campo login, y el token o la contraseña en el campo de contraseña."
    :help/login-underscore " (usuario externo; el login no debe contener "
    :help/login-underscore-end ")"
+   :help/info-yml "Configuración (info.yml)"
+   :help/info-yml-intro "Las compilaciones empaquetadas incluyen un info.yml editable junto al jar de la JVM:"
+   :help/info-yml-performance-before "Use "
+   :help/info-yml-performance-after " para mostrar u ocultar la pestaña Debug → Performance (predeterminado: true):"
+   :help/info-yml-performance-false-before "Establezca "
+   :help/info-yml-performance-false-after " para ocultar Performance."
+   :help/info-yml-debug-env-before "La variable de entorno "
+   :help/info-yml-debug-env-after " sigue forzando que Performance esté visible."
    :help/references "Referencias"
    :help/contact "Contacto"
    :help/email "Correo: "
@@ -1485,8 +1549,14 @@
    :debug/perf-kind "Tipo"
    :debug/perf-method "Método"
    :debug/perf-status "Estado"
+   :debug/perf-auth "Auth"
    :debug/perf-thread "Hilo"
-   :debug/perf-empty "Aún no hay solicitudes registradas."})
+   :debug/perf-empty "Aún no hay solicitudes registradas."
+   :debug/perf-headers "Cabeceras de respuesta"
+   :debug/perf-body "Cuerpo de respuesta"
+   :debug/perf-cloudflare-challenge "Desafío bot de Cloudflare (403). El cliente no puede superar la página interactiva « Just a moment… » — use VPN o ajuste las reglas de Cloudflare para /api."
+   :debug/perf-no-details "No se capturaron cabeceras ni cuerpo de respuesta para esta solicitud."
+   :debug/perf-click-expand "Haz clic en una fila para ver cabeceras y cuerpo de la respuesta."})
 
 (def zh
   {:nav/connection "连接"
@@ -1575,6 +1645,14 @@
    :help/login-help "在“连接”选项卡中选择“使用登录名和密码登录”：在登录字段中填写身份（登录名、电子邮件或 api-client 名称），在密码字段中填写令牌或密码。"
    :help/login-underscore "（外部用户；登录名不得包含 "
    :help/login-underscore-end "）"
+   :help/info-yml "配置 (info.yml)"
+   :help/info-yml-intro "打包构建在 JVM jar 旁提供可编辑的 info.yml："
+   :help/info-yml-performance-before "使用 "
+   :help/info-yml-performance-after " 显示或隐藏“调试 → Performance”选项卡（默认：true）："
+   :help/info-yml-performance-false-before "设置 "
+   :help/info-yml-performance-false-after " 可隐藏 Performance。"
+   :help/info-yml-debug-env-before "环境变量 "
+   :help/info-yml-debug-env-after " 仍会强制显示 Performance。"
    :help/references "参考"
    :help/contact "联系"
    :help/email "电子邮件："
@@ -1780,8 +1858,14 @@
    :debug/perf-kind "类型"
    :debug/perf-method "方法"
    :debug/perf-status "状态"
+   :debug/perf-auth "Auth"
    :debug/perf-thread "线程"
-   :debug/perf-empty "尚无已记录的请求。"})
+   :debug/perf-empty "尚无已记录的请求。"
+   :debug/perf-headers "响应头"
+   :debug/perf-body "响应正文"
+   :debug/perf-cloudflare-challenge "Cloudflare 机器人验证（403）。客户端无法通过交互式 “Just a moment…” 页面 — 请使用 VPN 或调整 Cloudflare 对 /api 的规则。"
+   :debug/perf-no-details "此请求未捕获到响应头或正文。"
+   :debug/perf-click-expand "点击一行可查看响应头和正文。"})
 
 (def dictionaries
   {:en en

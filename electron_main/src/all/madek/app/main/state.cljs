@@ -21,7 +21,9 @@
                :environment
                {:nodejs-version (.-version nodejs/process)
                 :package-json package-json
-                :latest-release (first releases) }
+                :latest-release (first releases)
+                :info (:raw env/info)
+                :info-path (:path env/info)}
                :jvm-process {:port env/jvm-port}
                :debug-enabled env/debug-enabled?}))
 

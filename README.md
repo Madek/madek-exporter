@@ -4,7 +4,9 @@ Desktop application for exporting data from Madek.
 
 Export can use Madek `/api` (JSON-ROA), `/api-v2` (REST), or **both** (writes into `api/` and `api-v2/` subfolders). After login, the UI probes both APIs and lets you pick the export mode.
 
-The **shipped app version** is the first entry in `releases.yml`. Run `bundle exec ./bin/update-releases` after editing it so `app/*/releases.json`, `package.json`, `package-lock.json`, and `project.clj` stay aligned.
+The **shipped app version** is the first entry in `releases.yml`. Run `bundle exec ./bin/update-releases` after editing it so `app/*/releases.json`, `app/*/info.yml`, `package.json`, `package-lock.json`, `project.clj`, and the JVM version resource stay aligned.
+
+Packaged builds also place `info.yml` next to `jvm-main.jar` under `Resources` (macOS) / `resources` (Windows/Linux). `config.performance-view` defaults to `true` and enables the Debug Performance tab (`MADEK_EXPORTER_DEBUG=1` still forces it on; set `performance-view: false` in `info.yml` to hide it).
 
 ## Setup
 

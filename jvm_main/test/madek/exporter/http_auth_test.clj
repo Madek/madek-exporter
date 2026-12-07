@@ -1,11 +1,29 @@
 (ns madek.exporter.http-auth-test
   (:require
    [clojure.test :refer [deftest is testing]]
+   [madek.exporter.perf-log :as perf-log]
    [madek.exporter.server.http-server :as http-server]
    [madek.exporter.utils :as utils]))
 
 (defn- handler [_]
   {:status 200 :body "ok"})
+
+(deftest options-to-http-options-sets-versioned-user-agent
+  (let [token-opts (utils/options-to-http-options {:api-token "t"})
+        basic-opts (utils/options-to-http-options {:login "u" :password "p"})
+        ua (get-in token-opts [:headers "user-agent"])]
+    (is (re-matches #"MadekExporter/[0-9A-Za-z.+-]+ \(compatible; ZHdK; desktop\)" ua))
+    (is (not= "MadekExporter/unknown (compatible; ZHdK; desktop)" ua))
+    (is (= "token t" (get-in token-opts [:headers "authorization"])))
+    (is (= ua (get-in basic-opts [:headers "user-agent"])))
+    (is (= ua (utils/http-user-agent)))))
+
+(deftest perf-log-auth-kind
+  (is (= "none" (perf-log/auth-kind {})))
+  (is (= "token" (perf-log/auth-kind {:headers {"authorization" "token secret"}})))
+  (is (= "basic" (perf-log/auth-kind {:headers {"Authorization" "Basic x="}})))
+  (is (= "basic" (perf-log/auth-kind {:basic-auth ["u" "p"]})))
+  (is (= "other" (perf-log/auth-kind {:headers {"authorization" "Bearer x"}}))))
 
 (deftest basic-auth-rejects-missing-header
   (let [app (http-server/wrap-http-basic-auth handler "secret")

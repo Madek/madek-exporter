@@ -106,13 +106,15 @@ test.describe('prod advanced-build smoke', () => {
     await page.getByRole('link', { name: /^Connection$/i }).first().click();
   });
 
-  test('Debug page is available, Performance tab hidden without MADEK_EXPORTER_DEBUG', async () => {
+  test('Debug page is available and Performance tab is on by default (info.yml)', async () => {
     await page.getByRole('link', { name: /^Debug$/i }).first().click();
     const tabs = page.locator('.page.debug ul.nav-tabs');
     await expect(tabs.getByRole('link', { name: /^State$/i })).toBeVisible();
-    await expect(tabs.getByRole('link', { name: /^Performance$/i })).toHaveCount(0);
-    const resp = await jvmFetch(`http://127.0.0.1:${jvmPort}/debug/performance`);
-    expect(resp.status).not.toBe(200);
+    await expect(tabs.getByRole('link', { name: /^Performance$/i })).toBeVisible();
+    const resp = await jvmFetch(`http://127.0.0.1:${jvmPort}/debug/performance`, {
+      headers: { accept: 'application/json' },
+    });
+    expect(resp.status).toBe(200);
     await page.getByRole('link', { name: /^Connection$/i }).first().click();
   });
 

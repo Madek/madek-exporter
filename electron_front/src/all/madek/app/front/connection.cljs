@@ -106,7 +106,10 @@
             :error-title (or error-title (i18n/t :connection/connect-failed))}
        :callback (fn [resp]
                    (when (request/response-success? resp)
-                     (clear-form-sign-in-data))
+                     (clear-form-sign-in-data)
+                     ;; JVM may coerce api-mode when only one API is available.
+                     (when-let [mode (some-> resp :body :api-mode keyword)]
+                       (update-form-data-value :api-mode mode)))
                    (when callback (callback resp)))))))
 
 (defn connect

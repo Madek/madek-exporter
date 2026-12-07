@@ -51,6 +51,38 @@ def sync_project_clj_version!(version)
   puts "Updated #{path} version -> #{version}"
 end
 
+def sync_jvm_version_resource!(version)
+  %w[
+    jvm_main/resources/dev/madek_exporter_version.txt
+    jvm_main/resources/prod/madek_exporter_version.txt
+  ].each do |path|
+    content = "#{version}\n"
+    next if File.exist?(path) && File.read(path) == content
+    File.write(path, content)
+    puts "Updated #{path} -> #{version}"
+  end
+end
+
+def electron_version
+  JSON.parse(File.read("package.json")).dig("config", "electronVersion")
+end
+
+def sync_info_yml!(version, path, default_performance_view:)
+  existing = File.exist?(path) ? (YAML.load_file(path) || {}) : {}
+  performance = existing.dig("config", "performance-view")
+  performance = default_performance_view if performance.nil?
+  content = <<~YAML
+    versions:
+      app: #{version}
+      electron: #{electron_version}
+    config:
+      performance-view: #{performance}
+  YAML
+  return if File.exist?(path) && File.read(path) == content
+  File.write(path, content)
+  puts "Updated #{path} (app=#{version}, performance-view=#{performance})"
+end
+
 def update
   begin
     releases_json = YAML.load_file("releases.yml").to_json
@@ -62,6 +94,9 @@ def update
     sync_package_json_version!(version)
     sync_package_lock_version!(version)
     sync_project_clj_version!(version)
+    sync_jvm_version_resource!(version)
+    sync_info_yml!(version, "app/prod/info.yml", default_performance_view: true)
+    sync_info_yml!(version, "app/dev/info.yml", default_performance_view: true)
   rescue Exception => e
     puts e
   end

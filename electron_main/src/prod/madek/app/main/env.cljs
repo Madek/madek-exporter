@@ -2,6 +2,7 @@
   (:require
     [cljs.nodejs :as nodejs]
     [cljs-uuid-utils.core :as uuid]
+    [madek.app.main.app-info :as app-info]
     ))
 
 (def path (nodejs/require "path"))
@@ -49,5 +50,11 @@
         (some-> js/process .-env (aget "MADEK_JVM_PASSWORD") not-empty))
       (uuid/make-random-uuid)))
 
+(def info
+  "Ship-time config from Resources/info.yml (fallback: app-dir/info.yml)."
+  (app-info/load resources-dir app-dir))
+
 (def debug-enabled?
-  (= "1" (some-> js/process .-env (aget "MADEK_EXPORTER_DEBUG"))))
+  "Performance view: MADEK_EXPORTER_DEBUG=1 overrides info.yml."
+  (or (= "1" (some-> js/process .-env (aget "MADEK_EXPORTER_DEBUG")))
+      (app-info/performance-view? info)))

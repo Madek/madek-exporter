@@ -61,7 +61,8 @@
         {:keys [api api-v2 availability]} (connection/probe-apis fake-base-url http-opts)]
     (is (:available api))
     (is (not (:available api-v2)))
-    (is (= :unsupported-auth (:reason api-v2)))
+    (is (= 401 (:status api-v2)))
+    (is (= :auth-failed (:reason api-v2)))
     (is (= :api availability))))
 
 (deftest probe-basic-wrong-password-fails-v1
@@ -104,7 +105,8 @@
     (is (= :api (:availability api-status)))
     (is (:available (:api api-status)))
     (is (not (:available (:api-v2 api-status))))
-    (is (= :unsupported-auth (:reason (:api-v2 api-status))))
+    (is (= 401 (:status (:api-v2 api-status))))
+    (is (= :auth-failed (:reason (:api-v2 api-status))))
     (is (= valid-login (-> @state/db :connection :login)))))
 
 (deftest connect-with-email-and-token
@@ -151,12 +153,26 @@
                           :sign-in-method :login}})]
     (is (= 422 (:status response)))))
 
-(deftest basic-auth-only-predicate
-  (is (connection/basic-auth-only?
-       {:basic-auth ["u" "p"]
-        :headers {"authorization" "Basic x="}}))
-  (is (not (connection/basic-auth-only?
-            {:headers {"authorization" "token t"}}))))
+(deftest coerce-api-mode-falls-back-to-available-api
+  (let [v2-only {:api {:available false}
+                 :api-v2 {:available true}
+                 :availability :api-v2}
+        api-only {:api {:available true}
+                  :api-v2 {:available false}
+                  :availability :api}
+        both {:api {:available true}
+              :api-v2 {:available true}
+              :availability :both}
+        neither {:api {:available false}
+                 :api-v2 {:available false}
+                 :availability :neither}]
+    (is (= :api-v2 (connection/coerce-api-mode v2-only :api)))
+    (is (= :api-v2 (connection/coerce-api-mode v2-only :both)))
+    (is (= :api-v2 (connection/coerce-api-mode v2-only :api-v2)))
+    (is (= :api (connection/coerce-api-mode api-only :api-v2)))
+    (is (= :both (connection/coerce-api-mode both :both)))
+    (is (= :api (connection/coerce-api-mode both :api)))
+    (is (nil? (connection/coerce-api-mode neither :api)))))
 
 (deftest probe-without-credentials
   (require-fake!)
