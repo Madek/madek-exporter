@@ -14,9 +14,7 @@ trial_attachments:
     include_match: 'logs\/.+\.log$'
     content_type: text/plain
 traits:
-  JDK: true
-  Leiningen: true
-  nodejs: true
+  mise: true
   # Desktop/wine/xorg libs are installed by install-missing-libs (not via Cider traits).
 scripts:
   build-stylesheets:
@@ -29,7 +27,7 @@ scripts:
   build-electron-front:
     body: |
       set -euo pipefail
-      ./bin/with-java21 lein do \
+      ./bin/with-java21 ./bin/lein do \
         externs electron-front-prod app/prod/js/front_externs.js, \
         cljsbuild once electron-front-prod
       # Advanced build only needs front.js — drop Closure work dirs / maps
@@ -38,12 +36,12 @@ scripts:
     start_when:
       install-npm-packages has passed:
         script_key: install-npm-packages
-      java toolchain is ready:
-        script_key: check-java-toolchain
+      lein toolchain is ready:
+        script_key: check-lein-toolchain
   build-electron-main:
     body: |
       set -euo pipefail
-      ./bin/with-java21 lein do \
+      ./bin/with-java21 ./bin/lein do \
         externs electron-main-prod app/prod/js/main_externs.js, \
         cljsbuild once electron-main-prod
       # Advanced build only needs main.js — drop Closure work dirs / maps
@@ -52,15 +50,15 @@ scripts:
     start_when:
       install-npm-packages has passed:
         script_key: install-npm-packages
-      java toolchain is ready:
-        script_key: check-java-toolchain
+      lein toolchain is ready:
+        script_key: check-lein-toolchain
   build-jvm-main:
     body: |
       set -euo pipefail
-      ./bin/with-java21 lein uberjar
+      ./bin/with-java21 ./bin/lein uberjar
     start_when:
-      java toolchain is ready:
-        script_key: check-java-toolchain
+      lein toolchain is ready:
+        script_key: check-lein-toolchain
   build-components-done:
     # just a meta script to model dependencies easier
     body: exit 0
@@ -158,12 +156,12 @@ scripts:
     body: |
       #!/usr/bin/env bash
       set -euo pipefail
-      LEIN=lein ./bin/with-java21 ./bin/with-node22 ./bin/test-login
+      ./bin/with-java21 ./bin/with-node22 ./bin/test-login
     start_when:
       node toolchain is ready:
         script_key: check-node-toolchain
-      java toolchain is ready:
-        script_key: check-java-toolchain
+      lein toolchain is ready:
+        script_key: check-lein-toolchain
       artifacts are valid:
         script_key: validate-build-artifacts
   smoke-main-process:

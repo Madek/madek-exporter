@@ -1,13 +1,44 @@
-# Node 22: bin/with-node22. Java 21: bin/with-java21 (vendor Temurin or download).
+# Toolchain via mise (Cider trait: mise). Pins live in mise.toml / .tool-versions;
+# bin/env/*-setup installs them; bin/with-{java21,node22} and bin/lein put them on PATH.
 scripts:
+  install-java:
+    exclusive_executor_resource: asdf-java
+    body: |
+      set -euo pipefail
+      ./bin/env/java-setup
+  install-node:
+    exclusive_executor_resource: asdf-nodejs
+    body: |
+      set -euo pipefail
+      ./bin/env/nodejs-setup
+  install-lein:
+    exclusive_executor_resource: asdf-lein
+    body: |
+      set -euo pipefail
+      ./bin/env/lein-setup
   check-node-toolchain:
     body: |
       set -euo pipefail
       ./bin/with-node22
+    start_when:
+      node installed:
+        script_key: install-node
   check-java-toolchain:
     body: |
       set -euo pipefail
       ./bin/with-java21
+    start_when:
+      java installed:
+        script_key: install-java
+  check-lein-toolchain:
+    body: |
+      set -euo pipefail
+      ./bin/with-java21 ./bin/lein version
+    start_when:
+      lein installed:
+        script_key: install-lein
+      java toolchain is ready:
+        script_key: check-java-toolchain
   install-npm-packages:
     body: |
       set -euo pipefail

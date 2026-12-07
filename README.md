@@ -8,7 +8,7 @@ The **shipped app version** is the first entry in `releases.yml`. Run `bundle ex
 
 ## Setup
 
-Requires `mise` (Java 21, Node 22, Ruby), Git, and npm. Leiningen is invoked via `./bin/lein` (mise does not manage `lein` itself).
+Requires `mise` (Java 21, Node 22, Ruby, Leiningen), Git, and npm. Use `./bin/lein` (or bare `lein` after `mise install`) so the pinned toolchain is on PATH.
 
 ```zsh
 mise install
@@ -82,7 +82,7 @@ npm run test:login
 Local JVM Basic Auth / path-sanitization unit tests:
 
 ```zsh
-./bin/with-java21 lein with-profile test test :only madek.exporter.http-auth-test
+./bin/with-java21 ./bin/lein with-profile test test :only madek.exporter.http-auth-test
 ```
 
 Playwright Electron UI tests (starts fake server automatically; uses `app/dev`):

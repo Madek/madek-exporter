@@ -17,9 +17,7 @@ trial_attachments:
     include_match: 'logs\/.+\.log$'
     content_type: text/plain
 traits:
-  JDK: true
-  Leiningen: true
-  nodejs: true
+  mise: true
 scripts:
   build-prod-electron:
     timeout: 45 Minutes
@@ -31,8 +29,8 @@ scripts:
     start_when:
       install-npm-packages has passed:
         script_key: install-npm-packages
-      java toolchain is ready:
-        script_key: check-java-toolchain
+      lein toolchain is ready:
+        script_key: check-lein-toolchain
   test-e2e-prod:
     timeout: 20 Minutes
     body: |

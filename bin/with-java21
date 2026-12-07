@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Ensure Java 21+ on PATH (CI executors only advertise JDK 8/11).
-# Prefers vendor/temurin-21.* JDK from the vendor submodule; downloads Adoptium as fallback.
+# Ensure Java 21+ on PATH. Prefers mise (mise.toml), then vendor Temurin, then Adoptium download.
 set -euo pipefail
 
+PROJECT_DIR="$(cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 MIN_MAJOR="${JAVA_MAJOR_VERSION:-21}"
 JAVA_RELEASE="${JAVA_RELEASE:-21.0.11+10}"
-TOOLS_DIR="${PWD}/.tools"
+MISE_JAVA="${MISE_JAVA:-temurin-21.0.11+10.0.LTS}"
+TOOLS_DIR="${PROJECT_DIR}/.tools"
 DOWNLOAD_DIR="${TOOLS_DIR}/jdk-${JAVA_RELEASE}"
 
 version_major() {
@@ -33,10 +34,10 @@ find_vendored_java_home() {
   uname_s="$(uname -s)"
   case "$uname_s" in
     Linux)
-      candidate="${PWD}/vendor/temurin-${JAVA_RELEASE}-linux_x64"
+      candidate="${PROJECT_DIR}/vendor/temurin-${JAVA_RELEASE}-linux_x64"
       ;;
     Darwin)
-      candidate="${PWD}/vendor/temurin-${JAVA_RELEASE}-macosx_x64"
+      candidate="${PROJECT_DIR}/vendor/temurin-${JAVA_RELEASE}-macosx_x64"
       ;;
     *)
       return 1
@@ -50,7 +51,7 @@ find_vendored_java_home() {
 }
 
 download_temurin_linux() {
-  local url archive top
+  local url archive
   mkdir -p "$TOOLS_DIR"
   archive="${TOOLS_DIR}/OpenJDK21U-jdk_x64_linux_hotspot_21.0.11_10.tar.gz"
   url="https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.11%2B10/OpenJDK21U-jdk_x64_linux_hotspot_21.0.11_10.tar.gz"
@@ -64,25 +65,32 @@ download_temurin_linux() {
 }
 
 ensure_java21() {
-  local major home
+  local major home java_bin
   major="$(current_java_major)"
   if [[ "$major" -ge "$MIN_MAJOR" ]]; then
     return 0
+  fi
+
+  if command -v mise >/dev/null 2>&1; then
+    "${PROJECT_DIR}/bin/env/java-setup" || true
+    home="$(cd "${PROJECT_DIR}" && mise where "java@${MISE_JAVA}" 2>/dev/null || true)"
+    if [[ -z "${home}" || ! -x "${home}/bin/java" ]]; then
+      java_bin="$(cd "${PROJECT_DIR}" && mise which java 2>/dev/null || true)"
+      if [[ -n "${java_bin}" && -x "${java_bin}" ]]; then
+        home="$(cd -- "$(dirname "${java_bin}")/.." && pwd -P)"
+      fi
+    fi
+    if [[ -n "${home}" && -x "${home}/bin/java" ]]; then
+      export JAVA_HOME="$home"
+      export PATH="${JAVA_HOME}/bin:${PATH}"
+      return 0
+    fi
   fi
 
   if home="$(find_vendored_java_home)"; then
     export JAVA_HOME="$home"
     export PATH="${JAVA_HOME}/bin:${PATH}"
     return 0
-  fi
-
-  if command -v mise >/dev/null 2>&1; then
-    home="$(mise --no-config where "java@temurin-21.0.11+10.0.LTS" 2>/dev/null || true)"
-    if [[ -n "${home}" && -x "${home}/bin/java" ]]; then
-      export JAVA_HOME="$home"
-      export PATH="${JAVA_HOME}/bin:${PATH}"
-      return 0
-    fi
   fi
 
   case "$(uname -s)" in
@@ -92,7 +100,7 @@ ensure_java21() {
       export PATH="${JAVA_HOME}/bin:${PATH}"
       ;;
     *)
-      echo "Java ${MIN_MAJOR}+ required; found major=${major}. Install Temurin 21 or init vendor submodule." >&2
+      echo "Java ${MIN_MAJOR}+ required; found major=${major}. Install via mise or init vendor submodule." >&2
       exit 1
       ;;
   esac

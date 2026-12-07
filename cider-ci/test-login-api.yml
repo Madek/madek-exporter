@@ -10,18 +10,16 @@ trial_attachments:
     include_match: 'logs\/.+\.log$'
     content_type: text/plain
 traits:
-  JDK: true
-  Leiningen: true
-  nodejs: true
+  mise: true
 scripts:
   test-login:
     timeout: 20 Minutes
     body: |
       #!/usr/bin/env bash
       set -euo pipefail
-      LEIN=lein ./bin/with-java21 ./bin/with-node22 ./bin/test-login
+      ./bin/with-java21 ./bin/with-node22 ./bin/test-login
     start_when:
       node toolchain is ready:
         script_key: check-node-toolchain
-      java toolchain is ready:
-        script_key: check-java-toolchain
+      lein toolchain is ready:
+        script_key: check-lein-toolchain
