@@ -1,6 +1,7 @@
 [settings]
+# Pins for mise live here. `.tool-versions` mirrors java/nodejs/ruby for asdf
+# (plugin names: nodejs, not node). Leiningen is mise-only as `leiningen`.
 legacy_version_file = false
-# `.tool-versions` still lists asdf plugin name `lein`; mise uses `leiningen` below.
 disable_tools = ["lein"]
 
 [tools]
