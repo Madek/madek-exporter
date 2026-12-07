@@ -12,13 +12,69 @@ cd "$ROOT_DIR"
 SYSROOT="${ROOT_DIR}/.tools/sysroot"
 APT_CACHE="${ROOT_DIR}/.tools/apt-cache"
 ENV_FILE="${ROOT_DIR}/.tools/sysroot-env.sh"
+APT_USER_OPTS=()
 
 pkg_installed() {
   dpkg -s "$1" >/dev/null 2>&1
 }
 
+# Optional apt -o flags (set by apt_user_opts) so cache queries see workspace lists.
+apt_cache_cmd() {
+  if [[ "${#APT_USER_OPTS[@]}" -gt 0 ]]; then
+    apt-cache "${APT_USER_OPTS[@]}" "$@"
+  else
+    apt-cache "$@"
+  fi
+}
+
 pkg_available() {
-  apt-cache show "$1" >/dev/null 2>&1
+  apt_cache_cmd show "$1" >/dev/null 2>&1
+}
+
+# Real .deb packages expose Filename: in the apt cache; virtual Provides (e.g. libgtk-3-0
+# on Ubuntu 24.04) often still look "available" to policy but cannot be apt-get download'd.
+pkg_downloadable() {
+  apt_cache_cmd show "$1" 2>/dev/null | awk '/^Filename:/{found=1} END{exit !found}'
+}
+
+# First Reverse Provides entry for a virtual package name.
+pkg_first_provider() {
+  local pkg="$1"
+  apt_cache_cmd showpkg "$pkg" 2>/dev/null | awk '
+    /^Reverse Provides:/ {p=1; next}
+    p && /^[^[:space:]]/ {exit}
+    p && NF {print $1; exit}
+  '
+}
+
+# Ubuntu 24.04+/Debian t64 transition: prefer libfoot64 over virtual libfoo.
+resolve_pkg_name() {
+  local pkg="$1"
+  local provider
+
+  if [[ "$pkg" != *t64 ]] && pkg_downloadable "${pkg}t64"; then
+    printf '%s\n' "${pkg}t64"
+    return 0
+  fi
+  if pkg_downloadable "$pkg"; then
+    printf '%s\n' "$pkg"
+    return 0
+  fi
+  if [[ "$pkg" != *t64 ]]; then
+    provider="$(pkg_first_provider "$pkg" || true)"
+    if [[ -n "$provider" ]] && pkg_downloadable "$provider"; then
+      printf '%s\n' "$provider"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+pkg_satisfied() {
+  local pkg="$1"
+  pkg_installed "$pkg" && return 0
+  [[ "$pkg" != *t64 ]] && pkg_installed "${pkg}t64" && return 0
+  return 1
 }
 
 have_passwordless_sudo() {
@@ -47,21 +103,56 @@ write_env_file() {
   echo "[install-missing-libs] wrote ${ENV_FILE}"
 }
 
+# apt options that keep lists/archives under the workspace (no root / no /var/lib/apt lock).
+apt_user_opts() {
+  local lists="${APT_CACHE}/lists"
+  mkdir -p "$APT_CACHE" "$lists/partial" "${APT_CACHE}/partial"
+  APT_USER_OPTS=(
+    -o "Dir::State::Lists=${lists}"
+    -o "Dir::Cache::Archives=${APT_CACHE}"
+    -o "Debug::NoLocking=1"
+  )
+}
+
+download_one_deb() {
+  local pkg="$1"
+  local resolved="$pkg"
+  if ! apt-get "${APT_USER_OPTS[@]}" download "$pkg" >/dev/null; then
+    if [[ "$pkg" != *t64 ]] && pkg_downloadable "${pkg}t64"; then
+      resolved="${pkg}t64"
+      echo "[install-missing-libs] retry download ${pkg} → ${resolved}" >&2
+      apt-get "${APT_USER_OPTS[@]}" download "$resolved"
+    else
+      resolved="$(resolve_pkg_name "$pkg" || true)"
+      if [[ -n "$resolved" && "$resolved" != "$pkg" ]]; then
+        echo "[install-missing-libs] retry download ${pkg} → ${resolved}" >&2
+        apt-get "${APT_USER_OPTS[@]}" download "$resolved"
+      else
+        echo "[install-missing-libs] ERROR: cannot download ${pkg}" >&2
+        return 1
+      fi
+    fi
+  fi
+  return 0
+}
+
 extract_debs() {
   local pkgs=("$@")
   [[ "${#pkgs[@]}" -eq 0 ]] && return 0
 
   mkdir -p "$APT_CACHE" "$SYSROOT"
+  # Prefer workspace apt lists when already prepared; otherwise download via system cache.
   echo "[install-missing-libs] user-space extract: ${pkgs[*]}"
 
   (
     cd "$APT_CACHE"
-    # Refresh index if possible (no root needed for download from configured mirrors)
-    apt-get download "${pkgs[@]}" || {
-      echo "[install-missing-libs] apt-get download failed; trying apt-get update then download" >&2
-      apt-get update -qq || true
-      apt-get download "${pkgs[@]}"
-    }
+    local pkg failed=0
+    for pkg in "${pkgs[@]}"; do
+      if ! download_one_deb "$pkg"; then
+        failed=1
+      fi
+    done
+    [[ "$failed" -eq 0 ]]
   )
 
   local deb
@@ -97,14 +188,35 @@ REQUIRED_PKGS=(
   libdrm2
 )
 
+HAVE_PASSWORDLESS_SUDO=0
+if have_passwordless_sudo; then
+  HAVE_PASSWORDLESS_SUDO=1
+else
+  # Refresh apt indexes into the workspace before resolve/download (no /var/lib/apt lock).
+  apt_user_opts
+  echo "[install-missing-libs] no passwordless sudo — preparing user-space apt cache in ${APT_CACHE}"
+  if ! apt-get "${APT_USER_OPTS[@]}" update -qq; then
+    echo "[install-missing-libs] warn: user-space apt-get update failed; using existing apt cache" >&2
+    APT_USER_OPTS=()
+  fi
+fi
+
 MISSING=()
 PRESENT=()
 
 for pkg in "${REQUIRED_PKGS[@]}"; do
-  if pkg_installed "$pkg"; then
+  if pkg_satisfied "$pkg"; then
     PRESENT+=("$pkg")
+    continue
+  fi
+  resolved="$(resolve_pkg_name "$pkg" || true)"
+  if [[ -n "$resolved" ]]; then
+    if [[ "$resolved" != "$pkg" ]]; then
+      echo "[install-missing-libs] resolve ${pkg} → ${resolved}"
+    fi
+    MISSING+=("$resolved")
   else
-    MISSING+=("$pkg")
+    echo "[install-missing-libs] skip unavailable package: ${pkg}"
   fi
 done
 
@@ -115,10 +227,10 @@ else
   MISSING+=("xvfb")
 fi
 
-if pkg_installed libgconf-2-4; then
+if pkg_satisfied libgconf-2-4; then
   PRESENT+=("libgconf-2-4")
-elif pkg_available libgconf-2-4; then
-  MISSING+=("libgconf-2-4")
+elif resolved="$(resolve_pkg_name libgconf-2-4)"; then
+  MISSING+=("$resolved")
 else
   echo "[install-missing-libs] skip unavailable package: libgconf-2-4"
 fi
@@ -127,10 +239,10 @@ echo "[install-missing-libs] present: ${PRESENT[*]:-none}"
 echo "[install-missing-libs] missing: ${MISSING[*]:-none}"
 
 if [[ "${#MISSING[@]}" -gt 0 ]]; then
-  if have_passwordless_sudo; then
+  if [[ "$HAVE_PASSWORDLESS_SUDO" -eq 1 ]]; then
     install_with_sudo "${MISSING[@]}"
   else
-    echo "[install-missing-libs] no passwordless sudo — extracting .debs into ${SYSROOT}"
+    echo "[install-missing-libs] extracting .debs into ${SYSROOT}"
     # Only extract real library packages; xvfb can't usefully run from a sysroot without binaries on PATH
     EXTRACT=()
     for pkg in "${MISSING[@]}"; do
