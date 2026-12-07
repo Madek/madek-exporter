@@ -1,0 +1,117 @@
+Cider-CI
+Commits
+Jobs
+Scheduled
+Executors
+Projects
+SeduroDotCom
+ Projects
+Madek Exporter
+6ca2666a
+Jobs
+security-audit
+scan
+Subject: wip2
+scan defective
+Trials
+Trial	Created	Dispatched	Started	Finished	Duration
+32 minutes ago	32 minutes ago	32 minutes ago	32 minutes ago	0s
+32 minutes ago	32 minutes ago	32 minutes ago	32 minutes ago	0s
+Commit signature:  signed by SeduroDotCom 9BF934B66F907217DF7C20AF2ABABC6E63C40EE1
+
+Traits
+mise
+Script Dependencies
+passed
+passed
+scan
+scripts
+Scripts
+scan
+20 Minutes
+after: check-lein-toolchain, check-node-toolchain
+#!/usr/bin/env bash
+set -euo pipefail
+# osv-scanner pin is in mise.toml; install if missing on PATH.
+if ! command -v osv-scanner >/dev/null 2>&1; then
+  mise install osv-scanner
+  OSV_BIN="$(mise which osv-scanner)"
+  export PATH="$(dirname "${OSV_BIN}"):${PATH}"
+fi
+# Fail the job on audit findings (exit 1). Use osv-scanner.toml
+# ignores for accepted exceptions.
+./bin/with-java21 ./bin/with-node22 ./bin/security-audit
+scripts
+Task Configuration
+name: scan
+traits:
+  mise: true
+scripts:
+  scan:
+    body: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      # osv-scanner pin is in mise.toml; install if missing on PATH.
+      if ! command -v osv-scanner >/dev/null 2>&1; then
+        mise install osv-scanner
+        OSV_BIN="$(mise which osv-scanner)"
+        export PATH="$(dirname "${OSV_BIN}"):${PATH}"
+      fi
+      # Fail the job on audit findings (exit 1). Use osv-scanner.toml
+      # ignores for accepted exceptions.
+      ./bin/with-java21 ./bin/with-node22 ./bin/security-audit
+    timeout: 20 Minutes
+    start_when:
+      lein toolchain is ready:
+        script_key: check-lein-toolchain
+      node toolchain is ready:
+        script_key: check-node-toolchain
+  scripts:
+    install-java:
+      body: |
+        set -euo pipefail
+        ./bin/env/java-setup
+      exclusive_executor_resource: asdf-java
+    install-lein:
+      body: |
+        set -euo pipefail
+        ./bin/env/lein-setup
+      exclusive_executor_resource: asdf-lein
+    install-node:
+      body: |
+        set -euo pipefail
+        ./bin/env/nodejs-setup
+      exclusive_executor_resource: asdf-nodejs
+    check-java-toolchain:
+      body: |
+        set -euo pipefail
+        ./bin/with-java21
+      start_when:
+        java installed:
+          script_key: install-java
+    check-lein-toolchain:
+      body: |
+        set -euo pipefail
+        ./bin/with-java21 ./bin/lein version
+      start_when:
+        lein installed:
+          script_key: install-lein
+        java toolchain is ready:
+          script_key: check-java-toolchain
+    check-node-toolchain:
+      body: |
+        set -euo pipefail
+        ./bin/with-node22
+      start_when:
+        node installed:
+          script_key: install-node
+    install-npm-packages:
+      body: |
+        set -euo pipefail
+        ./bin/with-node22 npm ci
+      start_when:
+        node toolchain is ready:
+          script_key: check-node-toolchain
+8bd56ae8
+absolute times
+Debug

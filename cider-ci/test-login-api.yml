@@ -17,7 +17,7 @@ scripts:
     body: |
       #!/usr/bin/env bash
       set -euo pipefail
-      ./bin/with-java21 ./bin/with-node22 ./bin/test-login
+      ./bin/with-mise ./bin/test-login
     start_when:
       node toolchain is ready:
         script_key: check-node-toolchain

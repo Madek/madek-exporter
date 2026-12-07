@@ -14,7 +14,7 @@ rm -rf \
   app/prod/js/main.js.map \
   app/prod/js/front.js.map
 
-lein do \
+./bin/lein do \
   externs electron-main-prod app/prod/js/main_externs.js, \
   cljsbuild once electron-main-prod, \
   externs electron-front-prod app/prod/js/front_externs.js, \

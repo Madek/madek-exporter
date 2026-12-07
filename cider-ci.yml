@@ -40,9 +40,9 @@ jobs:
         scan:
           traits:
             mise: true
+          include:
+            - cider-ci/toolchain.yml
           scripts:
-            include:
-              - cider-ci/toolchain.yml
             scan:
               timeout: 20 Minutes
               start_when:
@@ -53,15 +53,11 @@ jobs:
               body: |
                 #!/usr/bin/env bash
                 set -euo pipefail
-                # osv-scanner pin is in mise.toml; install if missing on PATH.
-                if ! command -v osv-scanner >/dev/null 2>&1; then
-                  mise install osv-scanner
-                  OSV_BIN="$(mise which osv-scanner)"
-                  export PATH="$(dirname "${OSV_BIN}"):${PATH}"
-                fi
+                # osv-scanner pin is in .tool-versions; install if missing on PATH.
+                ./bin/with-mise bash -c 'command -v osv-scanner >/dev/null || mise install osv-scanner'
                 # Fail the job on audit findings (exit 1). Use osv-scanner.toml
                 # ignores for accepted exceptions.
-                ./bin/with-java21 ./bin/with-node22 ./bin/security-audit
+                ./bin/with-mise ./bin/security-audit
 
   tests:
     name: All tests

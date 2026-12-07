@@ -25,11 +25,11 @@ trap cleanup EXIT
 
 cd "${PROJECT_DIR}"
 
-# Cider-CI uses mise (trait) + with-java21 / bin/lein for the pinned JDK + Leiningen.
+# Cider-CI uses mise (trait) + with-mise / bin/lein for the pinned JDK + Leiningen.
 LEIN_LOG=$(mktemp "${TMPDIR:-/tmp}/clj-osv-scan-lein.XXXXXX")
 run_lein() {
-  if [ -x "${PROJECT_DIR}/bin/with-java21" ] && [ -x "${PROJECT_DIR}/bin/lein" ]; then
-    "${PROJECT_DIR}/bin/with-java21" "${PROJECT_DIR}/bin/lein" "$@"
+  if [ -x "${PROJECT_DIR}/bin/with-mise" ] && [ -x "${PROJECT_DIR}/bin/lein" ]; then
+    "${PROJECT_DIR}/bin/with-mise" "${PROJECT_DIR}/bin/lein" "$@"
   elif command -v lein >/dev/null 2>&1; then
     lein "$@"
   else

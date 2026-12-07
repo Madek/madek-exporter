@@ -45,7 +45,7 @@ Scope: README accuracy, cleanliness, production readiness on `mr/tests-apiv2` @ 
 ## Suggested verification
 
 ```zsh
-./bin/with-java21 ./bin/lein with-profile test test :only madek.exporter.http-auth-test
+./bin/with-mise ./bin/lein with-profile test test :only madek.exporter.http-auth-test
 ./bin/build-electron-dev
 npm run test:login
 npm run test:e2e

@@ -2,11 +2,35 @@
 set -euo pipefail
 
 PROJECT_DIR="$(cd -- "$(dirname "${BASH_SOURCE}")" ; cd ../.. > /dev/null 2>&1 && pwd -P)"
-PROJECT=madek-exporter
-PLUGIN=clojure
-PLUGIN_URL=https://github.com/asdf-community/asdf-clojure.git
 
-source $PROJECT_DIR/bin/env/asdf-helper.bash
-asdf-update-plugin
+# Optional: only install when pinned in .tool-versions.
+if ! awk '$1 == "clojure" { found=1 } END { exit !found }' "$PROJECT_DIR/.tool-versions"; then
+  echo "clojure not pinned in .tool-versions; skipping"
+  exit 0
+fi
+
+# shellcheck disable=SC1091
+source "$PROJECT_DIR/bin/env/project.sh"
+# shellcheck disable=SC1091
+source "$PROJECT_DIR/bin/env/select-tool-versions-manager"
+
+case "$TOOL_VERSIONS_MANAGER" in
+  asdf|asdf-vm)
+    echo "Setting up clojure via asdf"
+    ASDF_PLUGIN=clojure
+    ASDF_PLUGIN_URL=https://github.com/asdf-community/asdf-clojure.git
+    # shellcheck disable=SC1091
+    source "$PROJECT_DIR/bin/env/asdf-helper.bash"
+    asdf-update-plugin
+    ;;
+  mise)
+    echo "Setting up clojure via mise"
+    mise install clojure
+    ;;
+  *)
+    echo "ERROR: Unsupported TOOL_VERSIONS_MANAGER: $TOOL_VERSIONS_MANAGER" >&2
+    exit 1
+    ;;
+esac
 
 # vi: ft=sh

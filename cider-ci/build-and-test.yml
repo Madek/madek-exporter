@@ -20,14 +20,14 @@ scripts:
   build-stylesheets:
     body: |
       set -euo pipefail
-      ./bin/with-node22 ./bin/build-stylesheets-prod
+      ./bin/with-mise ./bin/build-stylesheets-prod
     start_when:
       install-npm-packages has passed:
         script_key: install-npm-packages
   build-electron-front:
     body: |
       set -euo pipefail
-      ./bin/with-java21 ./bin/lein do \
+      ./bin/with-mise ./bin/lein do \
         externs electron-front-prod app/prod/js/front_externs.js, \
         cljsbuild once electron-front-prod
       # Advanced build only needs front.js — drop Closure work dirs / maps
@@ -41,7 +41,7 @@ scripts:
   build-electron-main:
     body: |
       set -euo pipefail
-      ./bin/with-java21 ./bin/lein do \
+      ./bin/with-mise ./bin/lein do \
         externs electron-main-prod app/prod/js/main_externs.js, \
         cljsbuild once electron-main-prod
       # Advanced build only needs main.js — drop Closure work dirs / maps
@@ -55,7 +55,7 @@ scripts:
   build-jvm-main:
     body: |
       set -euo pipefail
-      ./bin/with-java21 ./bin/lein uberjar
+      ./bin/with-mise ./bin/lein uberjar
     start_when:
       lein toolchain is ready:
         script_key: check-lein-toolchain
@@ -74,7 +74,7 @@ scripts:
   build-mac-os:
     body: |
       set -euo pipefail
-      ./bin/with-node22 ./bin/build-mac-os
+      ./bin/with-mise ./bin/build-mac-os
       mkdir -p target/dist
       ./bin/zip-tree target/dist/Madek-Exporter_Mac-OS-x64.zip target/packages/madek-exporter-darwin-x64
     start_when:
@@ -85,7 +85,7 @@ scripts:
   build-mac-os-arm64:
     body: |
       set -euo pipefail
-      ./bin/with-node22 ./bin/build-mac-os-arm64
+      ./bin/with-mise ./bin/build-mac-os-arm64
       mkdir -p target/dist
       ./bin/zip-tree target/dist/Madek-Exporter_Mac-OS-ARM64.zip target/packages/madek-exporter-darwin-arm64
     start_when:
@@ -96,7 +96,7 @@ scripts:
   build-windows:
     body: |
       set -euo pipefail
-      ./bin/with-node22 ./bin/build-win
+      ./bin/with-mise ./bin/build-win
       mkdir -p target/dist
       ./bin/zip-tree target/dist/Madek-Exporter_Windows.zip target/packages/madek-exporter-win32-x64
     start_when:
@@ -107,7 +107,7 @@ scripts:
   build-linux:
     body: |
       set -euo pipefail
-      ./bin/with-node22 ./bin/build-linux
+      ./bin/with-mise ./bin/build-linux
       mkdir -p target/dist
       ./bin/build-linux-deb \
         target/packages/madek-exporter-linux-x64 \
@@ -122,7 +122,7 @@ scripts:
   build-linux-arm64:
     body: |
       set -euo pipefail
-      ./bin/with-node22 ./bin/build-linux-arm64
+      ./bin/with-mise ./bin/build-linux-arm64
       mkdir -p target/dist
       ./bin/build-linux-deb \
         target/packages/madek-exporter-linux-arm64 \
@@ -156,7 +156,7 @@ scripts:
     body: |
       #!/usr/bin/env bash
       set -euo pipefail
-      ./bin/with-java21 ./bin/with-node22 ./bin/test-login
+      ./bin/with-mise ./bin/test-login
     start_when:
       node toolchain is ready:
         script_key: check-node-toolchain

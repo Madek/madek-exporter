@@ -27,7 +27,7 @@ scripts:
     body: |
       #!/usr/bin/env bash
       set -euo pipefail
-      ./bin/with-java21 ./bin/with-node22 ./bin/build-electron-dev
+      ./bin/with-mise ./bin/build-electron-dev
     start_when:
       install-npm-packages has passed:
         script_key: install-npm-packages
@@ -42,7 +42,7 @@ scripts:
         # shellcheck disable=SC1091
         source .tools/sysroot-env.sh
       fi
-      CI=1 ./bin/with-java21 ./bin/with-node22 ./bin/test-e2e
+      CI=1 ./bin/with-mise ./bin/test-e2e
     start_when:
       missing libs installed:
         script_key: install-missing-libs

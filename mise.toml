@@ -1,12 +1,4 @@
+# Tool pins live in `.tool-versions` (leihs / Madek mise style).
+# Cider tasks use `traits: { mise: true }` and `bin/env/*-setup`.
 [settings]
-# Pins for mise live here. `.tool-versions` mirrors java/nodejs/ruby for asdf
-# (plugin names: nodejs, not node). Leiningen is mise-only as `leiningen`.
-legacy_version_file = false
-disable_tools = ["lein"]
-
-[tools]
-java = "temurin-21.0.11+10.0.LTS"
-node = "22.12.0"
-ruby = "3.3.8"
-leiningen = "2.9.10"
-osv-scanner = "2.4.0"
+legacy_version_file = true

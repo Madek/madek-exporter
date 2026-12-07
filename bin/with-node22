@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
-# Ensure Node 22+ on PATH. Prefers mise (mise.toml); downloads linux-x64 as last resort.
+# Ensure Node from .tool-versions (via mise/asdf shims), then exec.
 set -euo pipefail
 
 PROJECT_DIR="$(cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+cd "$PROJECT_DIR"
 MIN_NODE="${NODE_VERSION:-22.12.0}"
-TOOLS_DIR="${PROJECT_DIR}/.tools"
-NODE_DIR="${TOOLS_DIR}/node-v${MIN_NODE}-linux-x64"
-NODE_BIN="${NODE_DIR}/bin/node"
 
 version_ge() {
   [ "$(printf '%s\n' "$1" "$2" | sort -V | head -n1)" = "$2" ]
@@ -20,46 +18,17 @@ current_node_version() {
   fi
 }
 
-ensure_node() {
-  if version_ge "$(current_node_version)" "$MIN_NODE"; then
-    return 0
-  fi
-
-  if command -v mise >/dev/null 2>&1; then
-    # Install pin from mise.toml / .tool-versions when missing.
-    "${PROJECT_DIR}/bin/env/nodejs-setup" || true
-    local node_bin=""
-    node_bin="$(cd "${PROJECT_DIR}" && mise which node 2>/dev/null || true)"
-    if [[ -n "${node_bin}" && -x "${node_bin}" ]]; then
-      export PATH="$(dirname "${node_bin}"):${PATH}"
-      if version_ge "$(current_node_version)" "$MIN_NODE"; then
-        return 0
-      fi
-    fi
-  fi
-
-  case "$(uname -s)" in
-    Linux)
-      mkdir -p "${TOOLS_DIR}"
-      if [[ ! -x "${NODE_BIN}" ]]; then
-        curl -fsSL "https://nodejs.org/dist/v${MIN_NODE}/node-v${MIN_NODE}-linux-x64.tar.xz" \
-          -o "${TOOLS_DIR}/node-v${MIN_NODE}-linux-x64.tar.xz"
-        tar -xf "${TOOLS_DIR}/node-v${MIN_NODE}-linux-x64.tar.xz" -C "${TOOLS_DIR}"
-      fi
-      export PATH="${NODE_DIR}/bin:${PATH}"
-      ;;
-    *)
-      echo "Node ${MIN_NODE}+ required; found $(current_node_version). Install via mise or put node on PATH." >&2
-      exit 1
-      ;;
-  esac
-}
-
-ensure_node
+# shellcheck disable=SC1091
+source "$PROJECT_DIR/bin/env/select-tool-versions-manager"
 
 if ! version_ge "$(current_node_version)" "$MIN_NODE"; then
-  echo "Node ${MIN_NODE}+ required after setup; still have $(current_node_version)" >&2
-  node -v >&2 || true
+  "$PROJECT_DIR/bin/env/nodejs-setup"
+  # shellcheck disable=SC1091
+  source "$PROJECT_DIR/bin/env/select-tool-versions-manager"
+fi
+
+if ! version_ge "$(current_node_version)" "$MIN_NODE"; then
+  echo "Node ${MIN_NODE}+ required; found $(current_node_version)" >&2
   exit 1
 fi
 

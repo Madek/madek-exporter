@@ -43,7 +43,7 @@ Threat model note: the JVM binds to **localhost** by default; Basic Auth protect
 ## Suggested verification
 
 ```zsh
-./bin/with-java21 ./bin/lein with-profile test test :only madek.exporter.http-auth-test
+./bin/with-mise ./bin/lein with-profile test test :only madek.exporter.http-auth-test
 ./bin/build-electron-dev
 npm run test:login
 npm run test:e2e
