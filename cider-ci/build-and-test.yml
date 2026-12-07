@@ -4,7 +4,7 @@ include:
   - cider-ci/toolchain.yml
 git_options:
   submodules:
-    # vendor only (Temurin 21 JDK + assets). Skip node_modules submodule; use npm install.
+    # vendor only (Temurin 21 JDK + assets). Node deps via npm ci (toolchain.yml).
     include_match: ^vendor
 trial_attachments:
   screenshots:

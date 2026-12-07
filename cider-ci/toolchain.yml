@@ -11,7 +11,7 @@ scripts:
   install-npm-packages:
     body: |
       set -euo pipefail
-      ./bin/with-node22 npm install
+      ./bin/with-node22 npm ci
     start_when:
       node toolchain is ready:
         script_key: check-node-toolchain
