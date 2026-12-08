@@ -167,12 +167,15 @@
                  :api-v2 {:available false}
                  :availability :neither}]
     (is (= :api-v2 (connection/coerce-api-mode v2-only :api)))
-    (is (= :api-v2 (connection/coerce-api-mode v2-only :both)))
+    ;; Keep :both when only one API is up (UI shows unavailable warning).
+    (is (= :both (connection/coerce-api-mode v2-only :both)))
+    (is (= :both (connection/coerce-api-mode api-only :both)))
     (is (= :api-v2 (connection/coerce-api-mode v2-only :api-v2)))
     (is (= :api (connection/coerce-api-mode api-only :api-v2)))
     (is (= :both (connection/coerce-api-mode both :both)))
     (is (= :api (connection/coerce-api-mode both :api)))
-    (is (nil? (connection/coerce-api-mode neither :api)))))
+    (is (nil? (connection/coerce-api-mode neither :api)))
+    (is (nil? (connection/coerce-api-mode neither :both)))))
 
 (deftest probe-without-credentials
   (require-fake!)

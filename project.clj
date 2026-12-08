@@ -100,7 +100,10 @@
              :test {:test-paths ["jvm_main/test"]
                     ;; progress.cljc is shared with the Electron download view
                     :source-paths ["jvm_main/src" "electron_front/src/all"]
-                    :resource-paths ["jvm_main/test/resources"]}
+                    ;; Include prod resources so madek_exporter_version.txt is on
+                    ;; the test classpath (User-Agent tests; CI has no local-only files).
+                    :resource-paths ["jvm_main/test/resources"
+                                     "jvm_main/resources/prod"]}
 
              :uberjar {
                        :prep-tasks ["compile"]

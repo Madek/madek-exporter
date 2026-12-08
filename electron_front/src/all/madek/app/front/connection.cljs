@@ -107,7 +107,8 @@
        :callback (fn [resp]
                    (when (request/response-success? resp)
                      (clear-form-sign-in-data)
-                     ;; JVM may coerce api-mode when only one API is available.
+                     ;; JVM may fall back for :api/:api-v2 when only one API is
+                     ;; up; :both is preserved so the UI can show it as blocked.
                      (when-let [mode (some-> resp :body :api-mode keyword)]
                        (update-form-data-value :api-mode mode)))
                    (when callback (callback resp)))))))

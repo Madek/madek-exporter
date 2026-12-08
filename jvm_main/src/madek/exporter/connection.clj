@@ -260,13 +260,20 @@
     (if (#{:api :api-v2 :both} mode) mode :api)))
 
 (defn coerce-api-mode
-  "Keep the requested export mode when probes allow it; otherwise fall back to
-  the single available API. Returns nil when neither probe succeeded."
+  "Keep the requested export mode when probes allow it.
+
+  For :api / :api-v2, fall back to the single available API (e.g. Cloudflare
+  blocks /api but /api-v2 works). For :both, keep the dual-export selection
+  even when only one API is up so the UI can show it as unavailable instead of
+  silently switching. Returns nil when neither probe succeeded."
   [api-status requested]
   (let [mode (normalize-api-mode requested)
         availability (:availability api-status)]
     (cond
       (api-mode-allowed? api-status mode) mode
+      ;; Preserve dual-export choice; front-end blocks export until the user picks
+      ;; an available mode.
+      (and (= mode :both) (#{:api :api-v2 :both} availability)) :both
       (= availability :api-v2) :api-v2
       (= availability :api) :api
       (= availability :both) :api
@@ -341,8 +348,8 @@
                          (:basic-auth http-options)
                          (assoc :basic-auth "***redacted***")))
               api-status (probe-apis url live-http-options http-options)
-              ;; UI sends the picker value; fall back when only one API is up
-              ;; (e.g. Cloudflare blocks /api/ but /api-v2 works).
+              ;; UI sends the picker value. Single-API modes may fall back when
+              ;; only the other API is up; :both is kept so the UI can block.
               requested-mode (normalize-api-mode (or (:api-mode connect-body) :api))
               api-mode (coerce-api-mode api-status requested-mode)
               _ (debug 'api-status api-status)

@@ -8,7 +8,8 @@ if ! type "mise" &> /dev/null; then
   exit 1
 fi
 
-echo "Using mise $(mise --version | head -n 1)"
+# Keep stdout clean: callers capture `with-mise` output (ports, paths, etc.).
+echo "Using mise $(mise --version | head -n 1)" >&2
 MISE_SHIMS_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/shims"
 if [[ ":$PATH:" != *":$MISE_SHIMS_DIR:"* ]]; then
   export PATH="$MISE_SHIMS_DIR:$PATH"

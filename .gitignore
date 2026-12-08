@@ -30,3 +30,7 @@ test-results/
 playwright-report/
 .tools/
 vendor/
+
+# Global ignores often match any `dev/` dir; keep the synced version resource trackable.
+!jvm_main/resources/dev/
+!jvm_main/resources/dev/madek_exporter_version.txt

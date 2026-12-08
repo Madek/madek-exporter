@@ -92,6 +92,15 @@ Dependency audit (npm + OSV). Cider-CI `security-audit` fails the job on OSV fin
 npm run audit:security
 ```
 
+Scan only `package-lock.json` + `Gemfile.lock` (and optionally bump vulnerable packages) with:
+
+```zsh
+./bin/with-mise ./bin/verify-npm-bundle-vulns
+./bin/with-mise ./bin/verify-npm-bundle-vulns --fix
+```
+
+`--fix` runs `npm update` / `bundle update` for packages osv-scanner reported, then rescans. Accepted exceptions go in `osv-scanner/osv-scanner.toml`. Requires `osv-scanner` (`mise install`).
+
 Run login + default e2e:
 
 ```zsh
