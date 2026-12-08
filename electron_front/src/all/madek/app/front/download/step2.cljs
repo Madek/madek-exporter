@@ -292,8 +292,7 @@
          [:code (-> @form-data* :prefix_meta_key)]]))))
 
 (defn- prefix-dropdown-menu []
-  (let [term (clojure.string/lower-case (clojure.string/trim @prefix-options-filter*))
-        rows (filtered-options)
+  (let [rows (filtered-options)
         selected (presence (-> @form-data* :prefix_meta_key))
         title (or (:entity-title @prefix-options*)
                   (-> @download* :entity :title presence)
@@ -322,13 +321,13 @@
          [:th (i18n/t :download/available-prefixes-value)]
          [:th (i18n/t :download/available-prefixes-folder-name)]]]
        [:tbody
-        (when (empty? term)
-          [:tr.no-prefix {:class (when-not selected "info")
-                          :role "option"
-                          :aria-selected (not selected)
-                          :on-click #(choose-prefix "")}
-           [:td {:col-span 3} [:em (i18n/t :download/no-meta-key-prefix)]]
-           [:td.folder-name [:code (entity-id)]]])
+        ;; Always offer “NO META-KEY PREFIX” (not affected by value/search filters).
+        [:tr.no-prefix {:class (when-not selected "info")
+                        :role "option"
+                        :aria-selected (not selected)
+                        :on-click #(choose-prefix "")}
+         [:td {:col-span 3} [:em (i18n/t :download/no-meta-key-prefix)]]
+         [:td.folder-name [:code (entity-id)]]]
         (for [option rows]
           ^{:key (:meta_key_id option)}
           [prefix-option-row option (= selected (:meta_key_id option))])]]]]))

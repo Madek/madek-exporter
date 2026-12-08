@@ -68,14 +68,17 @@ test('prefix picker: value, empty value, no prefix, and the value filter', async
   }
   await expect(onlyWithValue).toBeChecked();
 
-  // Checked filter hides the empty subtitle and the “no prefix” row.
+  // Value filter hides empty meta-keys, but “NO META-KEY PREFIX” stays selectable.
+  await expect(menu.locator('tr.no-prefix')).toBeVisible();
+  await expect(menu.locator('tr.no-prefix code')).toHaveText(fakeMediaEntryId);
   await expect(menu.locator('tr', { hasText: 'madek_core:title' })).toBeVisible();
   await expect(menu.locator('tr', { hasText: 'madek_core:subtitle' })).toHaveCount(0);
-  await expect(menu.locator('tr.no-prefix')).toHaveCount(0);
   await expect(menu).toContainText(/1 text meta-keys/i);
 
   await filter.fill('subtitle');
-  await expect(menu.locator('tbody tr')).toHaveCount(0);
+  // Search filters meta-key rows only; None remains available.
+  await expect(menu.locator('tr.no-prefix')).toBeVisible();
+  await expect(menu.locator('tbody tr', { hasText: 'madek_core:' })).toHaveCount(0);
   await expect(menu).toContainText(/0 text meta-keys/i);
 
   await filter.fill('');
