@@ -1,3 +1,45 @@
+####### 0.11.4 ######################################################################
+
+- version_major: 0
+  version_minor: 11
+  version_patch: 4
+  version_pre: 
+  version_build: NULL
+  name: NULL
+
+  description: |
+
+    Fixes and Features
+    ------------------
+
+    * Send a stable Madek HTTP `User-Agent` (`MadekExporter/<version> (compatible; ZHdK; desktop)`) so Cloudflare allowlists can recognize the exporter.
+    * Connection probes call auth-info only: plain `GET /api/auth-info` and `GET /api-v2/auth-info/` with the same credentials (no ROA `/api/` root fetch, no client-side Basic skip for api-v2).
+    * Connected view: show a warning when signed in with login and password, because api-v2 typically accepts token sign-in only.
+    * Persist `:sign-in-method` (`:login` / `:token`) on the JVM connection so the UI can reflect how the user signed in.
+    * Debug → Performance: Auth column shows which Authorization was sent (`none` / `token` / `basic` / `other`); secrets are never logged.
+    * `config.performance-view` in packaged `info.yml` defaults to `true` (set `false` to hide Performance; `MADEK_EXPORTER_DEBUG=1` still forces it on).
+    * Help: new “Configuration (info.yml)” section with paths and the performance-view example.
+    * Export step 1: resolve Madek speaking/custom URLs to permanent UUID URLs by fetching the HTML page and grepping the opened entity’s UUID; show the speaking URL above the field and put the UUID URL in the input.
+    * Help: document speaking-URL → UUID resolution (with examples); References list includes the GitHub repository as well as releases.
+    * Export step 2: always offer “NO META-KEY PREFIX” (still selectable when value/search filters are active), and disable “replace spaces with `-`” / “initials only” when none is selected.
+    * Connection: token overview uses the URL from the connection form (not the JVM staging default); entering a token with an empty URL auto-fills the default host.
+    * Connection: keep API mode `both` after reconnect when only one API is available (show unavailable warning / block export instead of silently falling back).
+    * Navbar: “Madek-Exporter” title is plain text (no GitHub link / hover).
+    * i18n: speaking-URL help for DE/EN; update FR/IT/ES/ZH where needed.
+    * Tests: speaking-URL HTML fixtures and resolve-url unit coverage; tokens-url prefers form over staging; e2e for token overview href, default URL on token entry, and non-link brand title.
+    * Tests: ship `madek_exporter_version.txt` on the test/dev classpath so User-Agent assertions see a real version (not `unknown`).
+    * Tooling: cider-ci v6 / mise support; remove checked-in `node_modules`.
+    * Tooling: drop asdf compatibility; require mise (pins in `.tool-versions`); CI and scripts use `bin/with-mise` only (retire `with-java21` / `with-node22`).
+    * Tooling: fail `security-audit` when osv-scanner is missing or errors; prefer pinned Node via `with-mise` in tests.
+    * Tooling: send `with-mise` status lines to stderr so captured ports/URLs in CI stay clean.
+
+    Notes
+    -----
+
+    * Toolchain is managed via mise (Java 21, Node 22, Ruby, Leiningen, osv-scanner); use `mise install` and `./bin/with-mise …`.
+    * Same packaging and platform notes as 0.11.3.
+    * Rebuild the Electron front and JVM after pulling (`bin/build-electron-prod`, `bin/build-jvm-main-prod`) for these connection, Debug, and export changes.
+
 ####### 0.11.3 ######################################################################
 
 - version_major: 0
