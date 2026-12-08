@@ -24,6 +24,10 @@ REQUIRED_ARTEFACTS=(
 ROOT="$(cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# Prefer UTF-8 so fancy punctuation in releases.yml survives Ruby IO.
+export LANG="${LANG:-C.UTF-8}"
+export LC_ALL="${LC_ALL:-C.UTF-8}"
+
 DIST_DIR="${ROOT}/target/dist"
 JOB_ID="$(basename "$ROOT")"
 BACKUP_DIR="/var/tmp/madek-exporter-artefacts-${JOB_ID}"
@@ -50,8 +54,8 @@ mkdir -p "$BACKUP_DIR"
 cp -a "${DIST_DIR}"/Madek-Exporter_*.zip "$BACKUP_DIR"/
 
 VERSION="$(
-  ruby -ryaml -e '
-    release = YAML.load_file("releases.yml").first
+  ruby -ryaml -EUTF-8:UTF-8 -e '
+    release = YAML.load(File.read("releases.yml", encoding: "UTF-8")).first
     version = "#{release["version_major"]}.#{release["version_minor"]}.#{release["version_patch"]}"
     version += "-#{release["version_pre"]}" if release["version_pre"]
     version += "+#{release["version_build"]}" if release["version_build"]
@@ -60,8 +64,18 @@ VERSION="$(
 )"
 
 # Print top entry with Notes split out (EXPECTED-LOG style).
-ruby -ryaml -e '
-  release = YAML.load_file("releases.yml").first
+# ASCII-sanitize before printing: Cider-CI log capture often treats stdout as
+# Latin-1/Windows-1252, which turns UTF-8 arrows/quotes into mojibake (â†’, â€œ).
+ruby -ryaml -EUTF-8:UTF-8 -e '
+  def ascii_safe(s)
+    s.to_s
+      .gsub("\u2192", "->")   # →
+      .gsub("\u2026", "...")  # …
+      .gsub(/[\u201C\u201D]/, "\"") # “ ”
+      .gsub(/[\u2018\u2019]/, "\047") # ‘ ’
+  end
+
+  release = YAML.load(File.read("releases.yml", encoding: "UTF-8")).first
   version = ARGV[0]
   desc = release["description"].to_s
   features, notes = desc.split(/\n[ \t]*Notes\n[ \t]*-+\n/, 2)
@@ -75,13 +89,13 @@ ruby -ryaml -e '
   puts "============================================================"
   puts
   puts "--- Top releases.yml entry (version #{version}) ---"
-  print YAML.dump(release)
+  print ascii_safe(YAML.dump(release))
   if !notes.empty?
     puts
     puts "  Notes"
     puts "  -----"
     puts
-    puts notes
+    puts ascii_safe(notes)
     puts
   end
 ' "${VERSION}"
@@ -99,7 +113,8 @@ RELEASE_DRAFT_URL="https://github.com/Madek/madek-exporter/releases/new?tag=${VE
 
 echo "Next steps:"
 echo "  1. Fetch:  ./bin/fetch-server-artefacts foobar@${EXECUTOR} ${BACKUP_DIR}"
-echo "  2. Draft release (creates tag): ${RELEASE_DRAFT_URL}"
+echo "  2. Draft release (creates tag): open ${RELEASE_DRAFT_URL}"
 echo "  3. Attach the artefacts to the draft and publish."
+echo "  4. Push to master."
 echo
 echo "============================================================"
