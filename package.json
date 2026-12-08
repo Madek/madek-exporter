@@ -3,7 +3,7 @@
   "version": "0.11.4",
   "description": "Desktop exporter for Madek media archives",
   "scripts": {
-    "ci:node": "./bin/with-node22",
+    "ci:node": "./bin/with-mise",
     "build:clean": "./bin/build-clean",
     "build:electron:prod": "./bin/build-electron-prod",
     "build:jvm:prod": "./bin/build-jvm-main-prod",

@@ -1,5 +1,5 @@
 bundle:
-  exclusive_executor_resource: asdf-ruby
+  exclusive_executor_resource: mise-ruby
   timeout: 20 Minutes
   body: |
     #!/usr/bin/env bash

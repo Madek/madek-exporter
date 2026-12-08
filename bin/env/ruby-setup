@@ -4,28 +4,10 @@ set -euo pipefail
 PROJECT_DIR="$(cd -- "$(dirname "${BASH_SOURCE}")" ; cd ../.. > /dev/null 2>&1 && pwd -P)"
 
 # shellcheck disable=SC1091
-source "$PROJECT_DIR/bin/env/project.sh"
-# shellcheck disable=SC1091
 source "$PROJECT_DIR/bin/env/select-tool-versions-manager"
 
-case "$TOOL_VERSIONS_MANAGER" in
-  asdf|asdf-vm)
-    echo "Setting up ruby via asdf"
-    ASDF_PLUGIN=ruby
-    ASDF_PLUGIN_URL=https://github.com/asdf-vm/asdf-ruby.git
-    # shellcheck disable=SC1091
-    source "$PROJECT_DIR/bin/env/asdf-helper.bash"
-    asdf-update-plugin
-    ;;
-  mise)
-    echo "Setting up ruby via mise"
-    mise install ruby
-    ;;
-  *)
-    echo "ERROR: Unsupported TOOL_VERSIONS_MANAGER: $TOOL_VERSIONS_MANAGER" >&2
-    exit 1
-    ;;
-esac
+echo "Setting up ruby via mise"
+mise install ruby
 
 bundle install --quiet "$@"
 # vi: ft=sh

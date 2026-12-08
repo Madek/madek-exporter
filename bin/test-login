@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-# Prefer ./bin/lein (mise/asdf via bin/env/*-setup). Override with LEIN=… if needed.
+# Prefer ./bin/lein (mise via bin/env/*-setup). Override with LEIN=… if needed.
 LEIN="${LEIN:-${ROOT}/bin/lein}"
 export FAKE_MADEK_API_TOKEN="${FAKE_MADEK_API_TOKEN:-test-token}"
 
@@ -21,14 +21,13 @@ cd "$ROOT"
 LOG_DIR="${ROOT}/logs"
 mkdir -p "$LOG_DIR"
 
+# Resolve pinned Node via with-mise shims (never prefer an ambient system node).
 run_node() {
-  if command -v node >/dev/null 2>&1; then
-    node "$@"
-  elif command -v mise >/dev/null 2>&1 && mise which node >/dev/null 2>&1; then
-    "$(mise which node)" "$@"
-  else
-    "${ROOT}/bin/with-node22" node "$@"
-  fi
+  "${ROOT}/bin/with-mise" node "$@"
+}
+
+node_bin() {
+  "${ROOT}/bin/with-mise" bash -c 'command -v node'
 }
 
 # Executors run trials in parallel; never assume a fixed port is free.
@@ -49,7 +48,7 @@ start_fake() {
     echo "[test-login] ERROR: port ${port} is already in use; stop the process or set FAKE_MADEK_API_LOGIN_TEST_PORT" >&2
     exit 1
   fi
-  env FAKE_MADEK_API_PORT="$port" "$@" "$(command -v node || mise which node)" \
+  env FAKE_MADEK_API_PORT="$port" "$@" "$(node_bin)" \
     tests/fake-madek-api/server.mjs > "${LOG_DIR}/fake-madek-api-${port}.log" 2>&1 &
   FAKE_PID=$!
   for _ in $(seq 1 50); do

@@ -133,7 +133,7 @@ printf '2.0\n' > "$STAGE/debian-binary"
 mkdir -p "$(dirname "$OUT_DEB")"
 rm -f "$OUT_DEB"
 
-# Prefer system interpreters; asdf/mise shims fail without a pinned python in .tool-versions.
+# Prefer system interpreters; mise shims fail without a pinned python in .tool-versions.
 find_python() {
   local c
   for c in \

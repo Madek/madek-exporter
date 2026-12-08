@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Put mise (or asdf) shims on PATH for the project pins in .tool-versions, then exec.
+# Put mise shims on PATH for the project pins in .tool-versions, then exec.
 set -euo pipefail
 
 PROJECT_DIR="$(cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -9,7 +9,6 @@ cd "$PROJECT_DIR"
 source "$PROJECT_DIR/bin/env/select-tool-versions-manager"
 
 if [ "$#" -eq 0 ]; then
-  echo "TOOL_VERSIONS_MANAGER=${TOOL_VERSIONS_MANAGER}"
   command -v java >/dev/null 2>&1 && java -version || true
   command -v node >/dev/null 2>&1 && node -v && npm -v || true
   command -v lein >/dev/null 2>&1 && lein version || true

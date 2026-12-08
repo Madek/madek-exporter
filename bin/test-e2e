@@ -5,24 +5,11 @@ ROOT="$(cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
 
 run_node() {
-  if command -v node >/dev/null 2>&1; then
-    node "$@"
-  elif command -v mise >/dev/null 2>&1 && mise which node >/dev/null 2>&1; then
-    "$(mise which node)" "$@"
-  else
-    "${ROOT}/bin/with-node22" node "$@"
-  fi
+  "${ROOT}/bin/with-mise" node "$@"
 }
 
 npx_cmd() {
-  if command -v npx >/dev/null 2>&1; then
-    echo npx
-  elif command -v mise >/dev/null 2>&1 && mise which npx >/dev/null 2>&1; then
-    # npx needs node on PATH too, which `mise exec` provides.
-    echo "mise exec -- npx"
-  else
-    echo "${ROOT}/bin/with-node22 npx"
-  fi
+  echo "${ROOT}/bin/with-mise npx"
 }
 
 if [[ -z "${FAKE_MADEK_API_PORT:-}" ]]; then

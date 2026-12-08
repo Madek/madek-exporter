@@ -10,16 +10,6 @@ PORT="${FAKE_MADEK_API_PORT:-${FAKE_MADEK_PORT:-9191}}"
 export FAKE_MADEK_API_PORT="$PORT"
 export FAKE_MADEK_API_TOKEN="${FAKE_MADEK_API_TOKEN:-${FAKE_MADEK_TOKEN:-test-token}}"
 
-node_bin() {
-  if command -v node >/dev/null 2>&1; then
-    command -v node
-  elif command -v mise >/dev/null 2>&1 && mise which node >/dev/null 2>&1; then
-    mise which node
-  else
-    echo node
-  fi
-}
-
 free_port() {
   local pids
   pids="$(lsof -tiTCP:"${PORT}" -sTCP:LISTEN 2>/dev/null || true)"
@@ -32,8 +22,4 @@ free_port() {
 }
 
 free_port
-NODE="$(node_bin)"
-if [[ "$NODE" == node ]] && ! command -v node >/dev/null 2>&1; then
-  exec "${ROOT}/bin/with-node22" node tests/fake-madek-api/server.mjs
-fi
-exec "$NODE" tests/fake-madek-api/server.mjs
+exec "${ROOT}/bin/with-mise" node tests/fake-madek-api/server.mjs

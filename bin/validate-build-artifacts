@@ -21,7 +21,7 @@ require_dir() {
   [ -d "$p" ] || fail "missing directory: $p"
 }
 
-# Prefer system interpreters; asdf/mise shims fail without a pinned python in .tool-versions.
+# Prefer system interpreters; mise shims fail without a pinned python in .tool-versions.
 find_python() {
   local c
   for c in \

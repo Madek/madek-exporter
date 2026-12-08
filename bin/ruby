@@ -2,8 +2,5 @@
 set -euo pipefail
 
 PROJECT_DIR="$(cd -- "$(dirname "${BASH_SOURCE}")" ; cd .. > /dev/null 2>&1 && pwd -P)"
-${PROJECT_DIR}/bin/env/ruby-setup
-
-ruby "$@"
-
-#vi ft=sh
+"${PROJECT_DIR}/bin/env/ruby-setup"
+exec "${PROJECT_DIR}/bin/with-mise" ruby "$@"

@@ -2,8 +2,4 @@
 set -euo pipefail
 
 PROJECT_DIR="$(cd -- "$(dirname "${BASH_SOURCE}")" ; cd .. > /dev/null 2>&1 && pwd -P)"
-${PROJECT_DIR}/bin/env/nodejs-setup
-
-npx "$@"
-
-#vi ft=sh
+exec "${PROJECT_DIR}/bin/with-mise" npx "$@"

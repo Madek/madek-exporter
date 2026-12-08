@@ -10,7 +10,7 @@ set -euo pipefail
 # involved.
 #
 # Prerequisite: osv-scanner must be installed.
-#   mise:   mise install   (osv-scanner pinned in mise.toml)
+#   mise:   mise install   (osv-scanner pinned in .tool-versions)
 #   macOS:  brew install osv-scanner
 #   other:  https://google.github.io/osv-scanner/installation/
 
@@ -46,9 +46,9 @@ run_lein with-profile -dev deps :tree >"${LEIN_LOG}" 2>&1
 lein_status=$?
 set -o pipefail
 if [ "${lein_status}" -ne 0 ]; then
-  echo "[security] clojure/jvm scan skipped (lein deps :tree exit ${lein_status})" >&2
+  echo "[security] clojure/jvm scan failed (lein deps :tree exit ${lein_status})" >&2
   tail -n 20 "${LEIN_LOG}" >&2 || true
-  exit 0
+  exit "${lein_status}"
 fi
 sed -n 's/.*\[\([^][:space:]]*\) "\([^"]*\)".*/\1 \2/p' "${LEIN_LOG}" | \
   awk '
@@ -75,7 +75,7 @@ if command -v osv-scanner >/dev/null 2>&1; then
 elif command -v mise >/dev/null 2>&1; then
   OSV_SCANNER=(mise exec -- osv-scanner)
 else
-  echo "osv-scanner not found. Install via: mise install   (pinned in mise.toml)" >&2
+  echo "osv-scanner not found. Install via: mise install   (pinned in .tool-versions)" >&2
   echo "  or: brew install osv-scanner" >&2
   exit 127
 fi

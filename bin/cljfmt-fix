@@ -2,10 +2,4 @@
 set -euo pipefail
 
 PROJECT_DIR="$(cd -- "$(dirname "${BASH_SOURCE}")" ; cd .. > /dev/null 2>&1 && pwd -P)"
-${PROJECT_DIR}/bin/env/lein-setup
-${PROJECT_DIR}/bin/env/clojure-setup
-${PROJECT_DIR}/bin/env/java-setup
-
-lein cljfmt fix jvm_main/src project.clj
-
-#vi ft=sh
+exec "${PROJECT_DIR}/bin/with-mise" "${PROJECT_DIR}/bin/lein" cljfmt fix jvm_main/src project.clj

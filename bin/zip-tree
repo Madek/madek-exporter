@@ -45,7 +45,7 @@ if command -v zip >/dev/null 2>&1; then
   rm -f "$OUT_ABS"
 fi
 
-# Prefer real system interpreters; asdf/mise shims fail without a pinned version.
+# Prefer real system interpreters; mise shims fail without a pinned python in .tool-versions.
 find_python() {
   local c
   for c in \
@@ -110,7 +110,7 @@ PY
   exit 0
 fi
 
-# Last resort: Node (available on packaging steps via with-node22).
+# Last resort: Node (available on packaging steps via with-mise).
 if command -v node >/dev/null 2>&1; then
   node - "$OUT_ABS" "$PARENT" "$BASE" <<'JS'
 const fs = require("fs");

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Fail only when osv-scanner reports vulnerabilities (exit 1). npm audit and
-# scan tooling errors are logged but do not fail the job (Cider-CI gates on OSV findings).
-set -uo pipefail
+# Fail when osv-scanner reports vulnerabilities (exit 1) or when scan tooling
+# is missing / errors. npm audit is advisory only.
+set -euo pipefail
 
 PROJECT_DIR="$(cd -- "$(dirname "${BASH_SOURCE}")" ; cd .. > /dev/null 2>&1 && pwd -P)"
 cd "${PROJECT_DIR}"
@@ -14,16 +14,18 @@ if command -v osv-scanner >/dev/null 2>&1; then
 elif command -v mise >/dev/null 2>&1; then
   OSV_SCANNER=(mise exec -- osv-scanner)
 else
-  echo "[security] osv-scanner not found; skipping lockfile scans" >&2
-  exit 0
+  echo "[security] osv-scanner not found. Install via: mise install (pinned in .tool-versions)" >&2
+  exit 127
 fi
 
 osv_scan() {
   local label=$1
   shift
   echo "[security] osv-scanner (${label})"
+  set +e
   "$@"
   local ec=$?
+  set -e
   case "${ec}" in
     0) ;;
     1)
@@ -31,10 +33,10 @@ osv_scan() {
       status=1
       ;;
     *)
-      echo "[security] osv-scanner error (${label}, exit ${ec}); not treating as findings" >&2
+      echo "[security] osv-scanner error (${label}, exit ${ec})" >&2
+      exit "${ec}"
       ;;
   esac
-  return 0
 }
 
 echo "[security] npm audit (json)"

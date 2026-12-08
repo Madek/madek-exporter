@@ -11,6 +11,4 @@ cd "$PROJECT_DIR"
 # shellcheck disable=SC1091
 source "${PROJECT_DIR}/bin/env/select-tool-versions-manager"
 
-lein "$@"
-
-#vi ft=sh
+exec lein "$@"
