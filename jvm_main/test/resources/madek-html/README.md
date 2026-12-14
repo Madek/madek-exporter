@@ -1,6 +1,9 @@
 # Madek HTML fixtures for speaking-URL → UUID resolution
 
-Trimmed React-props fixtures based on medienarchiv.zhdk.ch pages.
+Trimmed fixtures based on medienarchiv.zhdk.ch pages.
+
+- **Entries:** `og:url` (Madek Open Graph is MediaEntry-only) plus MediaEntryShow React props.
+- **Sets:** CollectionShow React props only (no `og:url`).
 
 | Input URL | Expected result |
 |---|---|

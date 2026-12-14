@@ -47,24 +47,29 @@ export const FAKE_MEDIA_ENTRY_SPEAKING = 'fake_export_entry';
 export const FAKE_SET_SPEAKING = 'fake_export_set';
 
 /**
- * Minimal Madek-like HTML with React props the exporter greps for UUIDs.
+ * Minimal Madek-like HTML for speaking-URL resolve.
+ * MediaEntry pages include `og:url` (Open Graph is entry-only in Madek).
+ * Collection pages rely on CollectionShow React props only.
  * @param {'MediaEntry' | 'Collection'} type
  * @param {string} uuid
  * @param {'entries' | 'sets'} segment
  * @param {string} title
+ * @param {string} [base='http://127.0.0.1']
  */
-export function entityShowHtml(type, uuid, segment, title) {
-  const props = JSON.stringify({
-    get: {
-      type,
-      uuid,
-      url: `/${segment}/${uuid}`,
-      title,
-    },
-  }).replace(/"/g, '&quot;');
+export function entityShowHtml(type, uuid, segment, title, base = 'http://127.0.0.1') {
+  // Realistic key order: title/privacy between type and uuid (not adjacent).
+  const get =
+    type === 'Collection'
+      ? { type, title, privacy_status: 'public', uuid, url: `/${segment}/${uuid}` }
+      : { type, uuid, url: `/${segment}/${uuid}`, title };
+  const props = JSON.stringify({ get }).replace(/"/g, '&quot;');
   const reactClass =
     type === 'MediaEntry' ? 'UI.Views.MediaEntryShow' : 'UI.Views.CollectionShow';
-  return `<!DOCTYPE html><html><body><div data-react-class="${reactClass}" data-react-props="${props}"></div></body></html>`;
+  const ogMeta =
+    type === 'MediaEntry'
+      ? `<meta property="og:url" content="${String(base).replace(/\/+$/, '')}/${segment}/${uuid}">`
+      : '';
+  return `<!DOCTYPE html><html><head>${ogMeta}</head><body><div data-react-class="${reactClass}" data-react-props="${props}"></div></body></html>`;
 }
 
 /** @param {string} id */

@@ -15,6 +15,29 @@ const base =
   process.env.FAKE_MADEK_API_TEST_URL ||
   `http://127.0.0.1:${process.env.FAKE_MADEK_API_PORT || '9191'}`;
 
+function getJson(pathname, accept = 'application/json-roa+json') {
+  return new Promise((resolve, reject) => {
+    http
+      .get(
+        `${base}${pathname}`,
+        {
+          headers: {
+            Accept: accept,
+            Authorization: `token ${TOKEN}`,
+          },
+        },
+        (res) => {
+          let body = '';
+          res.on('data', (c) => {
+            body += c;
+          });
+          res.on('end', () => resolve({ status: res.statusCode, body }));
+        }
+      )
+      .on('error', reject);
+  });
+}
+
 function getHtml(pathname, { followRedirects = false, headers = {} } = {}) {
   return new Promise((resolve, reject) => {
     const req = http.get(
@@ -58,37 +81,71 @@ function getHtml(pathname, { followRedirects = false, headers = {} } = {}) {
   });
 }
 
+describe('fake-madek-api API speaking-URL stubs', () => {
+  it('resolves speaking entry via /api-v2/custom_urls/:id', async () => {
+    const res = await new Promise((resolve, reject) => {
+      http
+        .get(
+          `${base}/api-v2/custom_urls/${FAKE_MEDIA_ENTRY_SPEAKING}`,
+          {
+            headers: {
+              Accept: 'application/json',
+              Authorization: `token ${TOKEN}`,
+            },
+          },
+          (r) => {
+            let body = '';
+            r.on('data', (c) => {
+              body += c;
+            });
+            r.on('end', () =>
+              resolve({ status: r.statusCode, body: JSON.parse(body) })
+            );
+          }
+        )
+        .on('error', reject);
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.media_entry_id, FAKE_MEDIA_ENTRY_ID);
+  });
+
+  it('resolves speaking entry via /api/media-entries/:slug', async () => {
+    const res = await getJson(`/api/media-entries/${FAKE_MEDIA_ENTRY_SPEAKING}/`);
+    assert.equal(res.status, 200);
+    assert.match(res.body, new RegExp(FAKE_MEDIA_ENTRY_ID));
+  });
+});
+
 describe('fake-madek-api HTML speaking-URL stubs', () => {
   it('serves MediaEntryShow HTML for UUID entry path', async () => {
     const res = await getHtml(`/entries/${FAKE_MEDIA_ENTRY_ID}`);
     assert.equal(res.status, 200);
     assert.match(res.headers['content-type'] || '', /text\/html/);
-    assert.match(res.body, /MediaEntryShow/);
+    assert.match(res.body, /property="og:url"/);
     assert.match(
       res.body,
-      new RegExp(`&quot;type&quot;:&quot;MediaEntry&quot;,&quot;uuid&quot;:&quot;${FAKE_MEDIA_ENTRY_ID}&quot;`)
+      new RegExp(`content="[^"]*/entries/${FAKE_MEDIA_ENTRY_ID}"`)
     );
+    assert.match(res.body, /MediaEntryShow/);
     assert.match(res.body, new RegExp(FAKE_MEDIA_ENTRY_TITLE));
   });
 
-  it('serves the same MediaEntry uuid for the speaking slug', async () => {
+  it('serves the same MediaEntry uuid in og:url for the speaking slug', async () => {
     const res = await getHtml(`/entries/${FAKE_MEDIA_ENTRY_SPEAKING}`);
     assert.equal(res.status, 200);
     assert.match(
       res.body,
-      new RegExp(`&quot;uuid&quot;:&quot;${FAKE_MEDIA_ENTRY_ID}&quot;`)
+      new RegExp(`og:url"[^>]*content="[^"]*/entries/${FAKE_MEDIA_ENTRY_ID}"`)
     );
   });
 
-  it('serves CollectionShow HTML for UUID and speaking set paths', async () => {
+  it('serves CollectionShow HTML without og:url for UUID and speaking set paths', async () => {
     for (const id of [FAKE_SET_ID, FAKE_SET_SPEAKING]) {
       const res = await getHtml(`/sets/${id}`);
       assert.equal(res.status, 200, id);
+      assert.doesNotMatch(res.body, /og:url/);
       assert.match(res.body, /CollectionShow/);
-      assert.match(
-        res.body,
-        new RegExp(`&quot;type&quot;:&quot;Collection&quot;,&quot;uuid&quot;:&quot;${FAKE_SET_ID}&quot;`)
-      );
+      assert.match(res.body, new RegExp(FAKE_SET_ID));
       assert.match(res.body, new RegExp(FAKE_SET_TITLE));
     }
   });

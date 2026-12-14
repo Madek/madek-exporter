@@ -1,6 +1,8 @@
 (ns madek.exporter.resolve-entity-url-test
   (:require
+   [cheshire.core :as cheshire]
    [clojure.java.io :as io]
+   [clojure.string :as string]
    [clojure.test :refer [deftest is testing]]
    [madek.exporter.export.resolve-entity-url :as resolve-entity-url]
    [madek.exporter.request-log :as request-log]
@@ -74,28 +76,58 @@
     (is (nil? (resolve-entity-url/parse-entity-path media-preview-url)))))
 
 (deftest extract-uuid-from-medienarchiv-html-fixtures
-  (testing "speaking set resolves to page Collection uuid (not child thumbnail)"
+  (testing "speaking set reads Collection uuid from React props (no og:url; not child)"
     (let [html (fixture-html "sets-festivalarchive_viper_experimental.html")]
       (is (= set-speaking-uuid
              (resolve-entity-url/extract-entity-uuid-from-html html :set)))
+      (is (nil? (re-find #"property=\"og:url\"" html))
+          "Madek Collections do not emit Open Graph og:url")
       (is (re-find (re-pattern set-uuid) html)
           "fixture still contains the child set uuid used as a distractor")))
-  (testing "UUID set page HTML still exposes the same Collection uuid"
+  (testing "UUID set page reads Collection uuid from React props"
     (is (= set-uuid
            (resolve-entity-url/extract-entity-uuid-from-html
             (fixture-html "sets-8f29f690-da5f-491d-9b43-d9cefa70c759.html")
             :set))))
-  (testing "speaking entry resolves to MediaEntry uuid"
+  (testing "speaking entry reads MediaEntry uuid from og:url"
     (let [html (fixture-html "entries-katalog_viper_basel_2003.html")]
       (is (= entry-uuid
              (resolve-entity-url/extract-entity-uuid-from-html html :entry)))
+      (is (re-find #"og:url" html))
       (is (re-find #"571740af-e5ec-4c45-91c5-c934ff696b4b" html)
           "entry page references the media preview image id")))
-  (testing "reversed uuid/type key order still resolves"
+  (testing "og:url content attribute order (content before property)"
     (is (= entry-uuid
            (resolve-entity-url/extract-entity-uuid-from-html
-            (str "{\"uuid\":\"" entry-uuid "\",\"type\":\"MediaEntry\"}")
+            (str "<meta content=\"" entry-uuid-url "\" property=\"og:url\">")
+            :entry))))
+  (testing "og:url is ignored for sets even if present in HTML"
+    (is (= set-speaking-uuid
+           (resolve-entity-url/extract-entity-uuid-from-html
+            (str "<meta property=\"og:url\" content=\"" set-speaking-uuid-url "\">"
+                 "<div data-react-class=\"UI.Views.CollectionShow\" "
+                 "data-react-props=\"{&quot;get&quot;:{&quot;type&quot;:&quot;Collection&quot;,"
+                 "&quot;title&quot;:&quot;x&quot;,&quot;uuid&quot;:&quot;" set-speaking-uuid
+                 "&quot;}}\"></div>")
+            :set))))
+  (testing "React props remain a fallback when og:url is missing on entries"
+    (is (= entry-uuid
+           (resolve-entity-url/extract-entity-uuid-from-html
+            (str "<div data-react-class=\"UI.Views.MediaEntryShow\" "
+                 "data-react-props=\"{&quot;get&quot;:{&quot;type&quot;:&quot;MediaEntry&quot;,"
+                 "&quot;uuid&quot;:&quot;" entry-uuid "&quot;}}\"></div>")
             :entry)))))
+
+(defn- not-found []
+  {:status 404 :headers {} :body "{\"message\":\"not found\"}"})
+
+(defn- custom-url-ok [slug uuid entity-type]
+  {:status 200
+   :headers {}
+   :body (cheshire/generate-string
+          (cond-> {:id slug :is_primary true}
+            (= entity-type :entry) (assoc :media_entry_id uuid :collection_id nil)
+            (= entity-type :set) (assoc :collection_id uuid :media_entry_id nil)))})
 
 (deftest resolve-url-medienarchiv-cases
   (with-medienarchiv-connection
@@ -108,14 +140,16 @@
                 :speaking false}
                (resolve-entity-url/resolve-url set-uuid-url))))
 
-      (testing "speaking set URL greps Collection uuid from HTML"
+      (testing "speaking set URL resolves via API custom_urls (no og:url on sets)"
         (with-redefs [request-log/http-get
                       (fn [url opts]
-                        (is (= set-speaking-url url))
                         (is (false? (:follow-redirects opts)))
-                        {:status 200
-                         :body (fixture-html
-                                "sets-festivalarchive_viper_experimental.html")})]
+                        (cond
+                          (string/includes? url "/api-v2/custom_urls/")
+                          (custom-url-ok set-speaking set-speaking-uuid :set)
+
+                          :else
+                          (throw (ex-info "unexpected url" {:url url}))))]
           (is (= {:url set-speaking-url
                   :uuid-url set-speaking-uuid-url
                   :entity-id set-speaking-uuid
@@ -123,7 +157,27 @@
                   :speaking true}
                  (resolve-entity-url/resolve-url set-speaking-url)))))
 
-      (testing "speaking entry URL greps MediaEntry uuid from HTML"
+      (testing "speaking set falls back to CollectionShow React props when API misses"
+        (with-redefs [request-log/http-get
+                      (fn [url _opts]
+                        (cond
+                          (string/includes? url "/api-v2/custom_urls/")
+                          (not-found)
+
+                          (string/includes? url (str "/api/collections/" set-speaking))
+                          (not-found)
+
+                          (= url set-speaking-url)
+                          {:status 200
+                           :body (fixture-html
+                                  "sets-festivalarchive_viper_experimental.html")}
+
+                          :else
+                          (throw (ex-info "unexpected url" {:url url}))))]
+          (is (= set-speaking-uuid
+                 (:entity-id (resolve-entity-url/resolve-url set-speaking-url))))))
+
+      (testing "speaking entry URL resolves from HTML og:url"
         (with-redefs [request-log/http-get
                       (fn [url _opts]
                         (is (= entry-speaking-url url))
@@ -137,45 +191,53 @@
                   :speaking true}
                  (resolve-entity-url/resolve-url entry-speaking-url)))))
 
-      (testing "307 to canonical host is followed with a second authenticated GET"
-        (let [calls (atom [])]
-          (with-redefs [request-log/http-get
-                        (fn [url opts]
-                          (swap! calls conj url)
-                          (is (false? (:follow-redirects opts)))
-                          (is (= "token test-token"
-                                 (get-in opts [:headers "authorization"])))
-                          (cond
-                            (= url entry-speaking-url)
-                            {:status 307
-                             :headers {"Location" entry-speaking-canonical-url}
-                             :body "<html>Temporary Redirect</html>"}
-
-                            (= url entry-speaking-canonical-url)
-                            {:status 200
-                             :body (fixture-html
-                                    "entries-katalog_viper_basel_2003.html")}
-
-                            :else
-                            (throw (ex-info "unexpected url" {:url url}))))]
-            (is (= {:url entry-speaking-url
-                    :uuid-url entry-uuid-url
-                    :entity-id entry-uuid
-                    :entity-type :entry
-                    :speaking true}
-                   (resolve-entity-url/resolve-url entry-speaking-url)))
-            (is (= [entry-speaking-url entry-speaking-canonical-url] @calls)))))
-
-      (testing "Cloudflare block after redirect reports VPN hint"
+      (testing "API fallback when HTML is Cloudflare-blocked"
         (with-redefs [request-log/http-get
                       (fn [url _opts]
-                        (if (= url entry-speaking-url)
-                          {:status 307
-                           :headers {"Location" entry-speaking-canonical-url}
-                           :body ""}
+                        (cond
+                          (= url entry-speaking-url)
                           {:status 403
                            :headers {"Server" "cloudflare"}
-                           :body "<title>Attention Required! | Cloudflare</title>"}))]
+                           :body "<title>Attention Required! | Cloudflare</title>"}
+
+                          (string/includes? url "/api-v2/custom_urls/")
+                          (custom-url-ok entry-speaking entry-uuid :entry)
+
+                          :else
+                          (throw (ex-info "unexpected url" {:url url}))))]
+          (is (= {:url entry-speaking-url
+                  :uuid-url entry-uuid-url
+                  :entity-id entry-uuid
+                  :entity-type :entry
+                  :speaking true}
+                 (resolve-entity-url/resolve-url entry-speaking-url)))))
+
+      (testing "API fallback via /api/media-entries/:slug when HTML has no uuid"
+        (with-redefs [request-log/http-get
+                      (fn [url _opts]
+                        (cond
+                          (= url entry-speaking-url)
+                          {:status 200 :body "<html><head></head><body></body></html>"}
+
+                          (string/includes? url "/api-v2/custom_urls/")
+                          (not-found)
+
+                          (string/includes? url (str "/api/media-entries/" entry-speaking))
+                          {:status 200
+                           :headers {}
+                           :body (cheshire/generate-string {:id entry-uuid})}
+
+                          :else
+                          (throw (ex-info "unexpected url" {:url url}))))]
+          (is (= entry-uuid
+                 (:entity-id (resolve-entity-url/resolve-url entry-speaking-url))))))
+
+      (testing "Cloudflare on HTML and API reports VPN hint"
+        (with-redefs [request-log/http-get
+                      (fn [_url _opts]
+                        {:status 403
+                         :headers {"Server" "cloudflare"}
+                         :body "<title>Attention Required! | Cloudflare</title>"})]
           (is (thrown-with-msg?
                clojure.lang.ExceptionInfo
                #"blocked.*VPN"

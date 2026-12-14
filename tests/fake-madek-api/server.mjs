@@ -232,7 +232,7 @@ function handleEntityHtml(req, res, path) {
     sendHtml(
       res,
       200,
-      entityShowHtml('MediaEntry', entry.id, 'entries', entry.title)
+      entityShowHtml('MediaEntry', entry.id, 'entries', entry.title, BASE)
     );
     return true;
   }
@@ -247,7 +247,7 @@ function handleEntityHtml(req, res, path) {
     sendHtml(
       res,
       200,
-      entityShowHtml('Collection', FAKE_SET_ID, 'sets', FAKE_SET_TITLE)
+      entityShowHtml('Collection', FAKE_SET_ID, 'sets', FAKE_SET_TITLE, BASE)
     );
     return true;
   }
@@ -291,8 +291,9 @@ function handleApiV1(req, res, path) {
     return true;
   }
 
+  // UUID or speaking/custom slug (Madek find_by_id_or_custom_url_id).
   const entryMatch = path.match(
-    /^\/api\/media-entries\/([0-9a-f-]{36})(?:\/(meta-data|media-file))?\/?$/
+    /^\/api\/media-entries\/([^/]+)(?:\/(meta-data|media-file))?\/?$/
   );
   if (req.method === 'GET' && entryMatch) {
     const auth = authenticateV1(req);
@@ -300,9 +301,12 @@ function handleApiV1(req, res, path) {
       sendJson(res, 401, { message: auth.message }, CT_JSON_ROA);
       return true;
     }
-    const id = entryMatch[1];
+    const idOrSlug = entryMatch[1];
     const sub = entryMatch[2] ?? '';
-    const entry = findMediaEntry(id);
+    const entry =
+      idOrSlug === FAKE_MEDIA_ENTRY_SPEAKING
+        ? findMediaEntry(FAKE_MEDIA_ENTRY_ID)
+        : findMediaEntry(idOrSlug);
     if (!entry) {
       sendJson(res, 404, { message: 'Media entry not found' }, CT_JSON_ROA);
       return true;
@@ -321,7 +325,7 @@ function handleApiV1(req, res, path) {
   }
 
   const collectionMatch = path.match(
-    /^\/api\/collections\/([0-9a-f-]{36})(?:\/(meta-data|collections))?\/?$/
+    /^\/api\/collections\/([^/]+)(?:\/(meta-data|collections))?\/?$/
   );
   if (req.method === 'GET' && collectionMatch) {
     const auth = authenticateV1(req);
@@ -329,9 +333,9 @@ function handleApiV1(req, res, path) {
       sendJson(res, 401, { message: auth.message }, CT_JSON_ROA);
       return true;
     }
-    const id = collectionMatch[1];
+    const idOrSlug = collectionMatch[1];
     const sub = collectionMatch[2] ?? '';
-    if (id !== FAKE_SET_ID) {
+    if (idOrSlug !== FAKE_SET_ID && idOrSlug !== FAKE_SET_SPEAKING) {
       sendJson(res, 404, { message: 'Collection not found' }, CT_JSON_ROA);
       return true;
     }
@@ -498,9 +502,37 @@ function handleApiV2(req, res, path) {
     return true;
   }
 
+  // Speaking/custom URL → entity id (api-v2 custom_urls show).
+  const customUrlMatch = path.match(/^\/api-v2\/custom_urls\/([^/]+)\/?$/);
+  if (req.method === 'GET' && customUrlMatch) {
+    const slug = customUrlMatch[1];
+    if (slug === FAKE_MEDIA_ENTRY_SPEAKING) {
+      sendJson(res, 200, {
+        id: slug,
+        is_primary: true,
+        media_entry_id: FAKE_MEDIA_ENTRY_ID,
+        collection_id: null,
+      });
+    } else if (slug === FAKE_SET_SPEAKING) {
+      sendJson(res, 200, {
+        id: slug,
+        is_primary: true,
+        media_entry_id: null,
+        collection_id: FAKE_SET_ID,
+      });
+    } else {
+      sendJson(res, 404, { message: `No such custom_url for id: ${slug}` });
+    }
+    return true;
+  }
+
   const meMatch = path.match(/^\/api-v2\/media-entries\/([^/]+)\/?$/);
   if (req.method === 'GET' && meMatch) {
-    const entry = findMediaEntry(meMatch[1]);
+    const idOrSlug = meMatch[1];
+    const entry =
+      idOrSlug === FAKE_MEDIA_ENTRY_SPEAKING
+        ? findMediaEntry(FAKE_MEDIA_ENTRY_ID)
+        : findMediaEntry(idOrSlug);
     if (!entry) {
       sendJson(res, 404, { message: 'Not found' });
     } else {
