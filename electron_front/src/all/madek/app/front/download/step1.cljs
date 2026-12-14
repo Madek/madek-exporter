@@ -200,7 +200,8 @@
    (when (:resolving-url? @form-data*)
      [:p.help-block.text-muted (i18n/t :download/resolve-url-pending)])
    (when-let [err (:resolve-error @form-data*)]
-     [:p.help-block (i18n/t :download/resolve-url-failed-prefix) err])])
+     [:p.help-block.text-danger
+      [:strong (i18n/t :download/resolve-url-failed-prefix) err]])])
 
 (defn choose-target-directory []
   (let [current (:target-directory @form-data*)]

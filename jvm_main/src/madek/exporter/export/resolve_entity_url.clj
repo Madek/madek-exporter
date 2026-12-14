@@ -15,11 +15,27 @@
 (def ^:private path-entity-re
   #"^/(sets|entries)/([^/]+)$")
 
+(def ^:private max-redirects 5)
+
+;;; ZHdK Madek is published under two hostnames; Apache 307s the short alias
+;;; to the canonical Cloudflare host. Treat them as the same site for the
+;;; connection check so pasted speaking URLs still match.
+(def ^:private equivalent-hosts
+  #{#{"medienarchiv.zhdk.ch" "zhdk.medienarchiv.ch"}})
+
 (defn- normalize-base [url]
   (string/replace (str url) #"/+$" ""))
 
+(defn- hosts-equivalent? [a b]
+  (boolean
+   (and a b
+        (or (= a b)
+            (some (fn [group] (and (contains? group a) (contains? group b)))
+                  equivalent-hosts)))))
+
 (defn- connection-matches-url?
-  "Host/scheme/port of `url` must match the active Madek connection."
+  "Host/scheme/port of `url` must match the active Madek connection
+  (known ZHdK host aliases count as equal)."
   [url]
   (let [conn-url (some-> @state/db :connection :url presence)
         uri (URI. (str url))
@@ -27,7 +43,7 @@
     (boolean
      (and conn
           (= (.getScheme uri) (.getScheme conn))
-          (= (.getHost uri) (.getHost conn))
+          (hosts-equivalent? (.getHost uri) (.getHost conn))
           (= (.getPort uri) (.getPort conn))))))
 
 (defn- entity-type-from-segment [seg]
@@ -50,32 +66,94 @@
 
 (defn extract-entity-uuid-from-html
   "Grep the page entity UUID from Madek HTML (CollectionShow / MediaEntryShow
-  React props). Uses the first `\"type\":\"Collection|MediaEntry\",\"uuid\":…`
-  occurrence — that is the opened resource, not a child thumbnail."
+  React props). Prefers `\"type\":\"Collection|MediaEntry\",\"uuid\":…` (opened
+  resource before child thumbnails). Also accepts reversed key order / spaces."
   [html entity-type]
   (when-let [type-name (react-type-name entity-type)]
     (let [normalized (unescape-html-quotes html)
-          pattern (re-pattern
-                   (str "\"type\":\"" type-name
-                        "\",\"uuid\":\"(" (.pattern uuid-re) ")\""))]
-      (second (re-find pattern normalized)))))
+          uuid-s (.pattern uuid-re)
+          patterns [(re-pattern
+                     (str "\"type\"\\s*:\\s*\"" type-name
+                          "\"\\s*,\\s*\"uuid\"\\s*:\\s*\"(" uuid-s ")\""))
+                    (re-pattern
+                     (str "\"uuid\"\\s*:\\s*\"(" uuid-s
+                          ")\"\\s*,\\s*\"type\"\\s*:\\s*\"" type-name "\""))]]
+      (some (fn [pattern] (second (re-find pattern normalized))) patterns))))
 
-(defn- fetch-html [url]
-  (let [opts (-> (state/connection-http-options)
-                 (assoc :as :text
-                        :throw-exceptions false
-                        :headers (merge {"accept" "text/html"}
-                                        (get (state/connection-http-options)
-                                             :headers))))
-        response (request-log/http-get url opts)
-        status (:status response)
-        body (:body response)]
-    (when-not (and (integer? status) (<= 200 status 299) (string? body))
-      (throw (ex-info (str "Could not fetch entity page (HTTP "
-                           (or status "?") ")")
-                      {:type :resolve-entity-url-failed
-                       :status status})))
-    body))
+(defn- header-value [headers name]
+  (when (map? headers)
+    (or (get headers name)
+        (get headers (string/lower-case name))
+        (some (fn [[k v]]
+                (when (and (string? k)
+                           (= (string/lower-case k) (string/lower-case name)))
+                  v))
+              headers))))
+
+(defn- cloudflare-blocked-response?
+  "True for Cloudflare bot/block pages (403 or challenge HTML)."
+  [status headers body]
+  (boolean
+   (or (and (= 403 status)
+            (when-let [server (some-> (header-value headers "Server") str)]
+              (re-find #"(?i)cloudflare" server)))
+       (and (string? body)
+            (re-find #"(?i)attention required!\s*\|\s*cloudflare|just a moment|cf_chl_|challenge-platform|cdn-cgi/challenge"
+                     body)))))
+
+(defn- absolute-location [request-url location]
+  (let [loc (str location)]
+    (if (re-find #"^https?://" loc)
+      loc
+      (str (.resolve (URI. (str request-url)) loc)))))
+
+(defn- redirect-status? [status]
+  (contains? #{301 302 303 307 308} status))
+
+(defn- fetch-html
+  "GET HTML. Follows redirects manually so Authorization / User-Agent are
+  re-sent on cross-host hops (clj-http strips auth when auto-following to
+  another host — e.g. medienarchiv.zhdk.ch → zhdk.medienarchiv.ch)."
+  [url]
+  (let [base-opts (-> (state/connection-http-options)
+                      (assoc :as :text
+                             :throw-exceptions false
+                             :follow-redirects false)
+                      (update :headers
+                              merge
+                              {"accept" "text/html"}
+                              (get (state/connection-http-options) :headers)))]
+    (loop [url url
+           hops 0]
+      (when (> hops max-redirects)
+        (throw (ex-info "Too many redirects while fetching entity page"
+                        {:type :resolve-entity-url-failed})))
+      (let [response (request-log/http-get url base-opts)
+            status (:status response)
+            headers (:headers response)
+            body (:body response)
+            location (some-> (header-value headers "Location") str presence)]
+        (cond
+          (and (redirect-status? status) location)
+          (recur (absolute-location url location) (inc hops))
+
+          (cloudflare-blocked-response? status headers body)
+          (throw (ex-info "Requests are blocked, try using a VPN"
+                          {:type :resolve-entity-url-failed
+                           :status status
+                           :cloudflare true}))
+
+          (not (and (integer? status) (<= 200 status 299) (string? body)))
+          (throw (ex-info (str "Could not fetch entity page (HTTP "
+                               (or status "?") ")")
+                          {:type :resolve-entity-url-failed
+                           :status status}))
+
+          :else
+          body)))))
+
+(defn- connection-base-url []
+  (some-> @state/db :connection :url presence normalize-base))
 
 (defn- build-uuid-url [base-url entity-segment uuid]
   (str (normalize-base base-url) "/" entity-segment "/" uuid))
@@ -110,7 +188,8 @@
   "Resolve a Madek set/entry URL to its permanent UUID form.
 
   - UUID URLs are returned as-is.
-  - Speaking URLs are resolved by GET + HTML grep of the page entity uuid."
+  - Speaking URLs are resolved by GET (following redirects with auth) + HTML
+    grep of the page entity uuid."
   [url]
   (let [url (some-> url str string/trim presence)]
     (when-not url
@@ -135,7 +214,8 @@
             (throw (ex-info
                     "Could not find entity UUID in the HTML response"
                     {:type :resolve-entity-url-failed})))
-          (let [uuid-url (build-uuid-url base entity-segment uuid)]
+          (let [uuid-base (or (connection-base-url) base)
+                uuid-url (build-uuid-url uuid-base entity-segment uuid)]
             {:url url
              :uuid-url uuid-url
              :entity-id uuid

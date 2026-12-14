@@ -42,6 +42,31 @@ export const FAKE_MEDIA_FILE_ID = FAKE_MEDIA_ENTRIES[0].mediaFileId;
 export const FAKE_META_DATUM_TITLE_ID = FAKE_MEDIA_ENTRIES[0].metaDatumTitleId;
 export const FAKE_MEDIA_ENTRY_TITLE = FAKE_MEDIA_ENTRIES[0].title;
 
+/** Speaking/custom URL slugs for HTML resolve stubs (web UI paths). */
+export const FAKE_MEDIA_ENTRY_SPEAKING = 'fake_export_entry';
+export const FAKE_SET_SPEAKING = 'fake_export_set';
+
+/**
+ * Minimal Madek-like HTML with React props the exporter greps for UUIDs.
+ * @param {'MediaEntry' | 'Collection'} type
+ * @param {string} uuid
+ * @param {'entries' | 'sets'} segment
+ * @param {string} title
+ */
+export function entityShowHtml(type, uuid, segment, title) {
+  const props = JSON.stringify({
+    get: {
+      type,
+      uuid,
+      url: `/${segment}/${uuid}`,
+      title,
+    },
+  }).replace(/"/g, '&quot;');
+  const reactClass =
+    type === 'MediaEntry' ? 'UI.Views.MediaEntryShow' : 'UI.Views.CollectionShow';
+  return `<!DOCTYPE html><html><body><div data-react-class="${reactClass}" data-react-props="${props}"></div></body></html>`;
+}
+
 /** @param {string} id */
 export function findMediaEntry(id) {
   return FAKE_MEDIA_ENTRIES.find((e) => e.id === id);

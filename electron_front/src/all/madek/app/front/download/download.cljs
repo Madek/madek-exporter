@@ -6,6 +6,7 @@
     [madek.app.front.i18n :as i18n]
     [madek.app.front.request :as request]
     [madek.app.front.connection :as connection]
+    [madek.app.front.debug :as debug]
     [madek.app.front.download.progress :as dl-progress]
 
     [clojure.string :as string]
@@ -466,6 +467,15 @@
        :on-click #(reset! filter* mode)}
       (i18n/t (keyword (str "download/logs-filter-" (name mode))))])])
 
+(defn- debug-failed-requests-link []
+  (when (:debug-enabled @state/electron-main-db)
+    [:p.download-debug-failed
+     [:a {:href "#"
+          :on-click (fn [e]
+                      (.preventDefault e)
+                      (debug/open-failed-requests!))}
+      (i18n/t :download/debug-failed-requests)]]))
+
 (defn logs-component []
   (let [open?* (reagent/atom false)
         auto-opened?* (reagent/atom false)
@@ -495,6 +505,7 @@
              (if (and (not= @filter* :both) (not= n-visible n))
                (str " (" n-visible "/" n ")")
                (str " (" n ")"))])]
+         [debug-failed-requests-link]
          (when @open?*
            (when (pos? n)
              [logs-filter-buttons filter*])
@@ -510,7 +521,6 @@
              :else
              [:pre.download-logs-text
               (string/join "\n" visible)]))]))))
-
 (defn downloading-component []
   [:div
    [:h2 (i18n/t :download/downloading-now)]

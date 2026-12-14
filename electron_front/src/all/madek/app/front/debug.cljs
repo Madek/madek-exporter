@@ -2,6 +2,7 @@
   (:require-macros
     [cljs.core.async.macros :refer [go]])
   (:require
+    [accountant.core :as accountant]
     [cljs-http.client :as http]
     [cljs.core.async :refer [<!]]
     [fipp.edn :refer [pprint]]
@@ -9,14 +10,14 @@
     [madek.app.front.breadcrumb :as breadcrumb]
     [madek.app.front.i18n :as i18n]
     [madek.app.front.state :as state]
-    [clojure.string]
+    [clojure.string :as string]
     [clojure.walk]
     ))
 
 (defonce active-tab* (reagent/atom :state))
 
 (defn fix-path [path]
-  (clojure.string/replace path #"^/\w:" ""))
+  (string/replace path #"^/\w:" ""))
 
 (defn- redact-request-entry [entry]
   (let [params (get-in entry [:request :json-params])]
@@ -92,15 +93,24 @@
        [:div.alert.alert-info
         [:p (i18n/t :debug/no-logs)]])]))
 
-;;; performance ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;;; performance / failed helpers ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (def ^:private SLOW-MS 1000)
 
 (def ^:private MAX-ROWS 500)
 
+(def ^:private uuid-re
+  #"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
 (defonce perf-entries* (reagent/atom []))
 
 (defonce perf-kind* (reagent/atom :all))
+
+(defonce perf-api* (reagent/atom :all))
+
+(defonce perf-status* (reagent/atom :all))
+
+(defonce perf-route* (reagent/atom :all))
 
 (defonce perf-filter* (reagent/atom ""))
 
@@ -109,6 +119,8 @@
 (defonce perf-auto-refresh* (reagent/atom true))
 
 (defonce perf-expanded* (reagent/atom #{}))
+
+(defonce failed-expanded* (reagent/atom #{}))
 
 (defn- perf-url []
   (str "http://localhost:"
@@ -124,38 +136,170 @@
 (defn- clear-perf! []
   (go (<! (http/delete (perf-url)))
       (reset! perf-entries* [])
-      (reset! perf-expanded* #{})))
+      (reset! perf-expanded* #{})
+      (reset! failed-expanded* #{})))
 
 (defn- format-time [at]
   (.format (js/moment at) "HH:mm:ss.SSS"))
 
-(defn- toggle-perf-expand! [id]
-  (swap! perf-expanded*
+(defn- toggle-expand! [atom* id]
+  (swap! atom*
          (fn [ids]
            (if (contains? ids id)
              (disj ids id)
              (conj ids id)))))
 
+(defn- toggle-perf-expand! [id]
+  (toggle-expand! perf-expanded* id))
+
+(defn- toggle-failed-expand! [id]
+  (toggle-expand! failed-expanded* id))
+
+(defn- entry-kind [entry]
+  (str (:kind entry)))
+
+(defn- madek-entry? [entry]
+  (= "madek" (entry-kind entry)))
+
+(defn- failed-status? [status]
+  (or (= "ERR" (str status))
+      (and (number? status) (>= status 400))))
+
+(defn- failed-entry? [entry]
+  (failed-status? (:status entry)))
+
+(defn- api-tag
+  "Classify a Madek URL as :api, :api-v2, or nil."
+  [url]
+  (let [s (str url)]
+    (cond
+      (re-find #"/api-v2(/|\?|$)" s) :api-v2
+      (re-find #"/api(/|\?|$)" s) :api
+      :else nil)))
+
+(defn- url-path-and-query [url]
+  (or (second (re-find #"^https?://[^/?#]+(.*)$" (str url)))
+      (str url)))
+
+(defn- strip-query [path]
+  (or (first (string/split (str path) #"\?" 2)) path))
+
+(defn- strip-trailing-slash [path]
+  (if (and (string? path)
+           (> (count path) 1)
+           (string/ends-with? path "/"))
+    (subs path 0 (dec (count path)))
+    path))
+
+(defn- api-neutral-path
+  "Path with /api and /api-v2 collapsed so counterparts share a key.
+  Query strings are ignored (api-v2 pagination params often differ)."
+  [url]
+  (-> (url-path-and-query url)
+      strip-query
+      (string/replace #"/api-v2" "/{api}")
+      (string/replace #"/api" "/{api}")
+      strip-trailing-slash))
+
+(defn- match-key [entry]
+  [(string/upper-case (str (or (:method entry) "GET")))
+   (api-neutral-path (:url entry))])
+
+(defn- route-pattern
+  "Stable route label for filters (UUIDs → {id}, no query)."
+  [url]
+  (-> (url-path-and-query url)
+      strip-query
+      (string/replace uuid-re "{id}")
+      strip-trailing-slash))
+
+(defn- status-key [status]
+  (str status))
+
+(defn- find-equivalent
+  "Best captured counterpart for entry (same method + api-neutral path)."
+  [entry by-key]
+  (let [key (match-key entry)
+        tag (api-tag (:url entry))
+        candidates (or (get by-key key) [])
+        others (filter #(not= (:id %) (:id entry)) candidates)
+        opposite (when tag
+                   (filter #(= (case tag :api :api-v2 :api)
+                               (api-tag (:url %)))
+                           others))]
+    (or (last opposite) (last others))))
+
+(defn- entries-by-match-key [entries]
+  (group-by match-key entries))
+
 (defn- matches-perf-filter? [term entry]
   (or (empty? term)
-      (some #(clojure.string/includes?
-              (clojure.string/lower-case (str %))
+      (some #(string/includes?
+              (string/lower-case (str %))
               term)
             (concat
              ((juxt :kind :method :status :ms :thread :url :at :auth
                     :body-preview :cloudflare-challenge)
               entry)
+             [(route-pattern (:url entry))]
              (map str (vals (:headers entry)))))))
+
+(defn- unique-sorted [xs]
+  (->> xs (remove string/blank?) distinct sort vec))
+
+(defn- available-routes [entries]
+  (unique-sorted (map #(route-pattern (:url %)) entries)))
+
+(defn- available-statuses [entries]
+  (unique-sorted (map #(status-key (:status %)) entries)))
+
+(defn- matches-api-filter? [api entry]
+  (case api
+    :all true
+    :api (= :api (api-tag (:url entry)))
+    :api-v2 (= :api-v2 (api-tag (:url entry)))
+    :other (nil? (api-tag (:url entry)))
+    true))
+
+(defn- filter-value-str [v]
+  (cond
+    (= :all v) "all"
+    (keyword? v) (name v)
+    :else (str v)))
+
+(defn- matches-status-filter? [status entry]
+  (or (= :all status)
+      (= (filter-value-str status) (status-key (:status entry)))))
+
+(defn- matches-route-filter? [route entry]
+  (or (= :all route)
+      (= (filter-value-str route) (route-pattern (:url entry)))))
 
 (defn- visible-entries []
   (let [kind @perf-kind*
-        term (clojure.string/lower-case (clojure.string/trim @perf-filter*))]
+        api @perf-api*
+        status @perf-status*
+        route @perf-route*
+        term (string/lower-case (string/trim @perf-filter*))]
     (cond->> @perf-entries*
-      (not= :all kind) (filter #(= (name kind) (:kind %)))
+      (not= :all kind) (filter #(= (name kind) (entry-kind %)))
+      (not= :all api) (filter #(matches-api-filter? api %))
+      (not= :all status) (filter #(matches-status-filter? status %))
+      (not= :all route) (filter #(matches-route-filter? route %))
       (seq term) (filter #(matches-perf-filter? term %))
       true reverse
       @perf-sort-by-duration* (sort-by :ms >)
       true (take MAX-ROWS))))
+
+(defn- failed-pairs []
+  (let [entries @perf-entries*
+        madek (filter madek-entry? entries)
+        by-key (entries-by-match-key madek)
+        failed (->> madek (filter failed-entry?) reverse vec)]
+    (mapv (fn [entry]
+            {:entry entry
+             :equivalent (find-equivalent entry by-key)})
+          failed)))
 
 (defn- perf-summary [entries]
   (let [ms (map :ms entries)]
@@ -188,6 +332,32 @@
                     :margin-bottom 0}}
       body]]))
 
+(defn- response-panel [title entry]
+  [:div {:style {:flex "1 1 0"
+                 :min-width "16em"
+                 :border "1px solid #ddd"
+                 :padding "0.75em"
+                 :background "#fff"}}
+   [:h5 {:style {:margin-top 0}} title]
+   (if entry
+     [:div
+      [:p {:style {:margin-bottom "0.5em"}}
+       [:code (str (:method entry) " " (:status entry))]
+       " · " [:span.text-muted (str (:ms entry) " ms")]]
+      [:p {:style {:word-break "break-all" :margin-bottom "0.75em"}}
+       [:code (:url entry)]]
+      (when (:cloudflare-challenge entry)
+        [:div.alert.alert-warning {:style {:margin-bottom "0.75em"}}
+         (i18n/t :debug/perf-cloudflare-challenge)])
+      (if (or (seq (:headers entry)) (seq (:body-preview entry)))
+        [:div
+         [perf-headers-view (:headers entry)]
+         [perf-body-view (:body-preview entry)]]
+        [:p.text-muted {:style {:margin 0}}
+         (i18n/t :debug/perf-no-details)])]
+     [:p.text-muted {:style {:margin 0}}
+      (i18n/t :debug/failed-no-equivalent)])])
+
 (defn- perf-detail-row [{:keys [headers body-preview cloudflare-challenge] :as entry}]
   [:tr.perf-detail
    [:td {:col-span 8 :style {:background "#f9f9f9"}}
@@ -204,10 +374,12 @@
 (defn- perf-row [{:keys [id kind at method url status ms thread auth
                          cloudflare-challenge] :as entry}]
   (let [expanded? (contains? @perf-expanded* id)
-        auth-label (if (clojure.string/blank? (str auth)) "none" (str auth))]
+        auth-label (if (string/blank? (str auth)) "none" (str auth))]
     [:tbody
      [:tr {:class (cond-> []
-                    (>= ms SLOW-MS) (conj "danger")
+                    (failed-status? status) (conj "danger")
+                    (and (number? ms) (>= ms SLOW-MS)
+                         (not (failed-status? status))) (conj "warning")
                     cloudflare-challenge (conj "warning"))
            :style {:cursor "pointer"}
            :title (i18n/t :debug/perf-click-expand)
@@ -229,45 +401,69 @@
      (when expanded?
        [perf-detail-row entry])]))
 
-(defn- perf-controls []
-  [:div {:style {:margin-bottom "1em"}}
-   [:div.form-inline {:style {:margin-bottom "0.5em"}}
-    [:input.form-control.input-sm
-     {:type :search
-      :style {:min-width "16em"}
-      :placeholder (i18n/t :debug/perf-filter)
-      :value @perf-filter*
-      :on-change #(reset! perf-filter* (.. % -target -value))}]
-    " "
-    [:select.form-control.input-sm
-     {:value (name @perf-kind*)
-      :on-change #(reset! perf-kind* (keyword (.. % -target -value)))}
-     [:option {:value "all"} (i18n/t :debug/perf-kind-all)]
-     [:option {:value "madek"} (i18n/t :debug/perf-kind-madek)]
-     [:option {:value "local"} (i18n/t :debug/perf-kind-local)]]
-    " "
-    [:label.checkbox-inline
-     [:input {:type :checkbox
-              :checked @perf-sort-by-duration*
-              :on-change #(swap! perf-sort-by-duration* not)}]
-     " " (i18n/t :debug/perf-sort-by-duration)]
-    " "
-    [:label.checkbox-inline
-     [:input {:type :checkbox
-              :checked @perf-auto-refresh*
-              :on-change #(swap! perf-auto-refresh* not)}]
-     " " (i18n/t :debug/perf-auto-refresh)]
-    " "
-    [:button.btn.btn-default.btn-sm {:on-click fetch-perf!}
-     (i18n/t :debug/perf-refresh)]
-    " "
-    [:button.btn.btn-default.btn-sm {:on-click clear-perf!}
-     (i18n/t :debug/clear-logs)]]])
+(defn- select-filter [atom* opts]
+  [:select.form-control.input-sm
+   {:value (if (keyword? @atom*) (name @atom*) (str @atom*))
+    :on-change #(let [v (.. % -target -value)]
+                  (reset! atom* (if (= "all" v) :all v)))}
+   (for [[value label] opts]
+     ^{:key (str value)}
+     [:option {:value value} label])])
+
+(defn- perf-controls [entries]
+  (let [routes (available-routes entries)
+        statuses (available-statuses entries)]
+    [:div {:style {:margin-bottom "1em"}}
+     [:div.form-inline {:style {:margin-bottom "0.5em"}}
+      [:input.form-control.input-sm
+       {:type :search
+        :style {:min-width "14em"}
+        :placeholder (i18n/t :debug/perf-filter)
+        :value @perf-filter*
+        :on-change #(reset! perf-filter* (.. % -target -value))}]
+      " "
+      [select-filter perf-kind*
+       [["all" (i18n/t :debug/perf-kind-all)]
+        ["madek" (i18n/t :debug/perf-kind-madek)]
+        ["local" (i18n/t :debug/perf-kind-local)]]]
+      " "
+      [select-filter perf-api*
+       [["all" (i18n/t :debug/perf-api-all)]
+        ["api" "api"]
+        ["api-v2" "api-v2"]
+        ["other" (i18n/t :debug/perf-api-other)]]]
+      " "
+      [select-filter perf-status*
+       (into [["all" (i18n/t :debug/perf-status-all)]]
+             (map (fn [s] [s s]) statuses))]
+      " "
+      [select-filter perf-route*
+       (into [["all" (i18n/t :debug/perf-route-all)]]
+             (map (fn [r] [r r]) routes))]]
+     [:div.form-inline
+      [:label.checkbox-inline
+       [:input {:type :checkbox
+                :checked @perf-sort-by-duration*
+                :on-change #(swap! perf-sort-by-duration* not)}]
+       " " (i18n/t :debug/perf-sort-by-duration)]
+      " "
+      [:label.checkbox-inline
+       [:input {:type :checkbox
+                :checked @perf-auto-refresh*
+                :on-change #(swap! perf-auto-refresh* not)}]
+       " " (i18n/t :debug/perf-auto-refresh)]
+      " "
+      [:button.btn.btn-default.btn-sm {:on-click fetch-perf!}
+       (i18n/t :debug/perf-refresh)]
+      " "
+      [:button.btn.btn-default.btn-sm {:on-click clear-perf!}
+       (i18n/t :debug/clear-logs)]]]))
 
 (defn- performance-render []
-  (let [entries (visible-entries)]
+  (let [all @perf-entries*
+        entries (visible-entries)]
     [:div.content
-     [perf-controls]
+     [perf-controls all]
      [perf-summary entries]
      [:p.text-muted {:style {:margin-top "-0.5em"}}
       (i18n/t :debug/perf-click-expand)]
@@ -288,7 +484,86 @@
        [:div.alert.alert-info
         [:p (i18n/t :debug/perf-empty)]])]))
 
-(defn performance-content []
+(defn- failed-side-label [entry]
+  (case (api-tag (:url entry))
+    :api (i18n/t :debug/failed-side-api)
+    :api-v2 (i18n/t :debug/failed-side-api-v2)
+    (i18n/t :debug/failed-side-failed)))
+
+(defn- failed-equiv-label [entry]
+  (case (api-tag (:url entry))
+    :api (i18n/t :debug/failed-side-api)
+    :api-v2 (i18n/t :debug/failed-side-api-v2)
+    (i18n/t :debug/failed-side-equivalent)))
+
+(defn- failed-row [{:keys [entry equivalent]}]
+  (let [id (:id entry)
+        expanded? (contains? @failed-expanded* id)
+        tag (api-tag (:url entry))]
+    [:div {:style {:margin-bottom "0.75em"
+                   :border "1px solid #eee"
+                   :border-radius "2px"}}
+     [:div {:style {:cursor "pointer"
+                    :padding "0.6em 0.75em"
+                    :background (if (failed-status? (:status entry)) "#f2dede" "#f9f9f9")}
+            :on-click #(toggle-failed-expand! id)}
+      [:div {:style {:display "flex"
+                     :justify-content "space-between"
+                     :gap "1em"
+                     :flex-wrap "wrap"}}
+       [:div
+        (if expanded? "▾ " "▸ ")
+        [:code (format-time (:at entry))]
+        " "
+        [:strong (str (:method entry) " " (:status entry))]
+        (when tag
+          [:span.label.label-default {:style {:margin-left "0.5em"}}
+           (name tag)])
+        (when equivalent
+          [:span.label.label-info {:style {:margin-left "0.4em"}}
+           (i18n/t :debug/failed-has-equivalent
+                   {:api (name (or (api-tag (:url equivalent)) :other))
+                    :status (str (:status equivalent))})])]
+       [:div.text-muted {:style {:word-break "break-all"}}
+        (:url entry)]]]
+     (when expanded?
+       [:div {:style {:display "flex"
+                      :gap "0.75em"
+                      :flex-wrap "wrap"
+                      :padding "0.75em"
+                      :background "#f9f9f9"}}
+        [response-panel (failed-side-label entry) entry]
+        [response-panel (failed-equiv-label equivalent) equivalent]])]))
+
+(defn- failed-controls []
+  [:div.form-inline {:style {:margin-bottom "1em"}}
+   [:label.checkbox-inline
+    [:input {:type :checkbox
+             :checked @perf-auto-refresh*
+             :on-change #(swap! perf-auto-refresh* not)}]
+    " " (i18n/t :debug/perf-auto-refresh)]
+   " "
+   [:button.btn.btn-default.btn-sm {:on-click fetch-perf!}
+    (i18n/t :debug/perf-refresh)]
+   " "
+   [:button.btn.btn-default.btn-sm {:on-click clear-perf!}
+    (i18n/t :debug/clear-logs)]])
+
+(defn- failed-render []
+  (let [pairs (failed-pairs)]
+    [:div.content
+     [failed-controls]
+     [:p.text-muted (i18n/t :debug/failed-intro)]
+     (if (seq pairs)
+       [:div
+        [:p.text-muted
+         (i18n/t :debug/failed-summary {:count (count pairs)})]
+        (for [{:keys [entry] :as pair} pairs]
+          ^{:key (:id entry)} [failed-row pair])]
+       [:div.alert.alert-info
+        [:p (i18n/t :debug/failed-empty)]])]))
+
+(defn- auto-refresh-content [render-fn]
   (let [timer (atom nil)]
     (reagent/create-class
       {:component-did-mount
@@ -299,7 +574,19 @@
        :component-will-unmount
        (fn [_]
          (some-> @timer js/clearInterval))
-       :reagent-render performance-render})))
+       :reagent-render render-fn})))
+
+(defn performance-content []
+  (auto-refresh-content performance-render))
+
+(defn failed-content []
+  (auto-refresh-content failed-render))
+
+(defn open-failed-requests!
+  "Navigate to Debug → Failed requests (used from the download view)."
+  []
+  (reset! active-tab* :failed)
+  (accountant/navigate! "/debug"))
 
 (defn- tab [k label]
   [:li {:class (when (= @active-tab* k) "active")}
@@ -310,16 +597,23 @@
     label]])
 
 (defn content []
-  (let [perf? (:debug-enabled @state/electron-main-db)]
+  (let [perf? (:debug-enabled @state/electron-main-db)
+        tab* (let [t @active-tab*]
+               (if (and (not perf?) (#{:performance :failed} t))
+                 :state
+                 t))]
     [:div
      [:ul.nav.nav-tabs {:style {:margin-bottom "1em"}}
       [tab :state (i18n/t :debug/state)]
       [tab :logs (i18n/t :debug/app-logs)]
       (when perf?
-        [tab :performance (i18n/t :debug/performance)])]
-     (case @active-tab*
+        [tab :performance (i18n/t :debug/performance)])
+      (when perf?
+        [tab :failed (i18n/t :debug/failed)])]
+     (case tab*
        :logs [logs-content]
        :performance (if perf? [performance-content] [state-content])
+       :failed (if perf? [failed-content] [state-content])
        [state-content])]))
 
 (defn page []

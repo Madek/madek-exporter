@@ -9,6 +9,11 @@
 import http from 'node:http';
 import {
   FAKE_SET_ID,
+  FAKE_SET_TITLE,
+  FAKE_SET_SPEAKING,
+  FAKE_MEDIA_ENTRY_ID,
+  FAKE_MEDIA_ENTRY_TITLE,
+  FAKE_MEDIA_ENTRY_SPEAKING,
   FAKE_MEDIA_FILE_BYTES,
   findMediaEntry,
   findMediaEntryByFileId,
@@ -26,6 +31,7 @@ import {
   vocabularyMetaKeysCollection,
   metaKeysCollection,
   findMetaKey,
+  entityShowHtml,
 } from './export-fixtures.mjs';
 import {
   vocabularyMadekCoreV2,
@@ -172,6 +178,81 @@ function sendJson(res, status, body, contentType = CT_JSON) {
 function notFound(res, path) {
   res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
   res.end(`not found: ${path}`);
+}
+
+function sendHtml(res, status, html, extraHeaders = {}) {
+  const payload = String(html);
+  res.writeHead(status, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': Buffer.byteLength(payload),
+    ...extraHeaders,
+  });
+  res.end(payload);
+}
+
+/**
+ * Web UI paths used by speaking-URL → UUID resolution (HTML grep).
+ * Public (no auth) like real Madek show pages when visible.
+ */
+function handleEntityHtml(req, res, path) {
+  if (req.method !== 'GET') return false;
+
+  // Force Cloudflare-shaped failure for JVM/node resolve tests.
+  if (path === '/entries/_cloudflare_challenge') {
+    sendHtml(
+      res,
+      403,
+      '<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title></head><body>Just a moment…</body></html>',
+      { Server: 'cloudflare' }
+    );
+    return true;
+  }
+
+  // Same-host 307 so resolve-url re-GETs with auth headers preserved.
+  if (path === '/entries/_redirect_speaking') {
+    res.writeHead(307, {
+      Location: `${BASE}/entries/${FAKE_MEDIA_ENTRY_SPEAKING}`,
+      'Content-Type': 'text/html; charset=utf-8',
+    });
+    res.end('<html><body>Temporary Redirect</body></html>');
+    return true;
+  }
+
+  const entryMatch = path.match(/^\/entries\/([^/]+)$/);
+  if (entryMatch) {
+    const id = entryMatch[1];
+    const entry =
+      id === FAKE_MEDIA_ENTRY_SPEAKING
+        ? findMediaEntry(FAKE_MEDIA_ENTRY_ID)
+        : findMediaEntry(id);
+    if (!entry) {
+      notFound(res, path);
+      return true;
+    }
+    sendHtml(
+      res,
+      200,
+      entityShowHtml('MediaEntry', entry.id, 'entries', entry.title)
+    );
+    return true;
+  }
+
+  const setMatch = path.match(/^\/sets\/([^/]+)$/);
+  if (setMatch) {
+    const id = setMatch[1];
+    if (id !== FAKE_SET_ID && id !== FAKE_SET_SPEAKING) {
+      notFound(res, path);
+      return true;
+    }
+    sendHtml(
+      res,
+      200,
+      entityShowHtml('Collection', FAKE_SET_ID, 'sets', FAKE_SET_TITLE)
+    );
+    return true;
+  }
+
+  return false;
 }
 
 function handleApiV1(req, res, path) {
@@ -578,6 +659,7 @@ const server = http.createServer((req, res) => {
 
   if (handleTestRequests(req, res, path)) return;
   if (handleExportStubsReady(req, res, path)) return;
+  if (handleEntityHtml(req, res, path)) return;
   if (handleApiV1(req, res, path)) return;
   if (handleApiV2(req, res, path)) return;
 
@@ -598,4 +680,8 @@ server.listen(PORT, '127.0.0.1', () => {
       `${LOG} v2 export stubs: /api-v2/vocabularies/, /api-v2/meta-keys/, /api-v2/media-entries/{id}/…`
     );
   }
+  console.log(
+    `${LOG} HTML resolve stubs: /entries/{uuid|${FAKE_MEDIA_ENTRY_SPEAKING}}, ` +
+      `/sets/{uuid|${FAKE_SET_SPEAKING}}, /entries/_redirect_speaking, /entries/_cloudflare_challenge`
+  );
 });

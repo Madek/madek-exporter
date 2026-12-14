@@ -27,19 +27,26 @@
 (def ^:private media-preview-url
   (str base "/media/571740af-e5ec-4c45-91c5-c934ff696b4b.jpg"))
 
+(def ^:private canonical-base "https://zhdk.medienarchiv.ch")
+(def ^:private entry-speaking-canonical-url
+  (str canonical-base "/entries/" entry-speaking))
+
 (defn- fixture-html [name]
   (slurp (io/resource (str "madek-html/" name))))
 
-(defn- with-medienarchiv-connection [f]
+(defn- with-connection [conn-url f]
   (let [prev @state/db]
     (try
       (swap! state/db assoc :connection
-             {:url base
+             {:url conn-url
               :http-options (utils/options-to-http-options
                              {:api-token "test-token"})})
       (f)
       (finally
         (reset! state/db prev)))))
+
+(defn- with-medienarchiv-connection [f]
+  (with-connection base f))
 
 (deftest parse-entity-path-medienarchiv-urls
   (testing "UUID set URL"
@@ -83,7 +90,12 @@
       (is (= entry-uuid
              (resolve-entity-url/extract-entity-uuid-from-html html :entry)))
       (is (re-find #"571740af-e5ec-4c45-91c5-c934ff696b4b" html)
-          "entry page references the media preview image id"))))
+          "entry page references the media preview image id")))
+  (testing "reversed uuid/type key order still resolves"
+    (is (= entry-uuid
+           (resolve-entity-url/extract-entity-uuid-from-html
+            (str "{\"uuid\":\"" entry-uuid "\",\"type\":\"MediaEntry\"}")
+            :entry)))))
 
 (deftest resolve-url-medienarchiv-cases
   (with-medienarchiv-connection
@@ -98,8 +110,9 @@
 
       (testing "speaking set URL greps Collection uuid from HTML"
         (with-redefs [request-log/http-get
-                      (fn [url _opts]
+                      (fn [url opts]
                         (is (= set-speaking-url url))
+                        (is (false? (:follow-redirects opts)))
                         {:status 200
                          :body (fixture-html
                                 "sets-festivalarchive_viper_experimental.html")})]
@@ -123,6 +136,61 @@
                   :entity-type :entry
                   :speaking true}
                  (resolve-entity-url/resolve-url entry-speaking-url)))))
+
+      (testing "307 to canonical host is followed with a second authenticated GET"
+        (let [calls (atom [])]
+          (with-redefs [request-log/http-get
+                        (fn [url opts]
+                          (swap! calls conj url)
+                          (is (false? (:follow-redirects opts)))
+                          (is (= "token test-token"
+                                 (get-in opts [:headers "authorization"])))
+                          (cond
+                            (= url entry-speaking-url)
+                            {:status 307
+                             :headers {"Location" entry-speaking-canonical-url}
+                             :body "<html>Temporary Redirect</html>"}
+
+                            (= url entry-speaking-canonical-url)
+                            {:status 200
+                             :body (fixture-html
+                                    "entries-katalog_viper_basel_2003.html")}
+
+                            :else
+                            (throw (ex-info "unexpected url" {:url url}))))]
+            (is (= {:url entry-speaking-url
+                    :uuid-url entry-uuid-url
+                    :entity-id entry-uuid
+                    :entity-type :entry
+                    :speaking true}
+                   (resolve-entity-url/resolve-url entry-speaking-url)))
+            (is (= [entry-speaking-url entry-speaking-canonical-url] @calls)))))
+
+      (testing "Cloudflare block after redirect reports VPN hint"
+        (with-redefs [request-log/http-get
+                      (fn [url _opts]
+                        (if (= url entry-speaking-url)
+                          {:status 307
+                           :headers {"Location" entry-speaking-canonical-url}
+                           :body ""}
+                          {:status 403
+                           :headers {"Server" "cloudflare"}
+                           :body "<title>Attention Required! | Cloudflare</title>"}))]
+          (is (thrown-with-msg?
+               clojure.lang.ExceptionInfo
+               #"blocked.*VPN"
+               (resolve-entity-url/resolve-url entry-speaking-url)))))
+
+      (testing "canonical host alias is accepted when connected via short host"
+        (with-redefs [request-log/http-get
+                      (fn [url _opts]
+                        (is (= entry-speaking-canonical-url url))
+                        {:status 200
+                         :body (fixture-html
+                                "entries-katalog_viper_basel_2003.html")})]
+          (is (= entry-uuid
+                 (:entity-id
+                  (resolve-entity-url/resolve-url entry-speaking-canonical-url))))))
 
       (testing "media preview URL is rejected"
         (is (thrown-with-msg?
