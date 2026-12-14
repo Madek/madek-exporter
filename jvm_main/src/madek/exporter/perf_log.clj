@@ -7,7 +7,8 @@
   Cloudflare challenges (403 + challenge HTML) are visible in the UI."
   (:require
    [clj-http.client :as http-client]
-   [clojure.string :as string])
+   [clojure.string :as string]
+   [madek.exporter.http-redirects :as http-redirects])
   (:import
    [java.time Instant]))
 
@@ -78,16 +79,38 @@
 
 (defn- response-details
   ([status headers body]
+   (response-details status headers body nil))
+  ([status headers body extra]
    (let [headers* (header-map headers)
-         body* (body-preview body)]
+         body* (body-preview body)
+         redirect-url (or (:redirect-url extra)
+                          (:madek/redirect-url extra))
+         redirect-from (or (:redirect-from extra)
+                           (:madek/redirect-from extra))
+         redirected? (boolean
+                      (or (:redirected extra)
+                          (and redirect-url redirect-from
+                               (not= (str redirect-url) (str redirect-from)))))]
      (cond-> {}
        headers* (assoc :headers headers*)
        body* (assoc :body-preview body*)
-       (cloudflare-challenge? status headers* (or body* body))
+       redirect-url (assoc :redirect-url (str redirect-url))
+       redirect-from (assoc :redirect-from (str redirect-from))
+       redirected? (assoc :redirected true)
+       (or (cloudflare-challenge? status headers* (or body* body))
+           (:cloudflare extra)
+           (= :cloudflare-blocked (:type extra)))
        (assoc :cloudflare-challenge true))))
   ([resp]
    (when (map? resp)
-     (response-details (:status resp) (:headers resp) (:body resp)))))
+     (response-details (:status resp) (:headers resp) (:body resp)
+                       (cond-> (select-keys resp [:madek/redirect-url
+                                                  :madek/redirect-from
+                                                  :redirect-url
+                                                  :redirect-from
+                                                  :cloudflare
+                                                  :type])
+                         (:madek/redirected resp) (assoc :redirected true))))))
 
 (defn- exception-details [e]
   (let [data (ex-data e)
@@ -99,7 +122,19 @@
                     (when (map? obj) (:headers obj)))
         body (or (:body data)
                  (when (map? obj) (:body obj)))]
-    (response-details (if (integer? status) status nil) headers body)))
+    (response-details (if (integer? status) status nil) headers body
+                      (when (map? data)
+                        (select-keys data [:redirect-url :redirect-from
+                                           :redirected :cloudflare :type])))))
+
+(defn- request-header-details
+  "Safe request headers for the Performance tab (User-Agent only)."
+  [req]
+  (when-let [ua (some-> (or (header-value (:headers req) "user-agent")
+                            (header-value (:headers req) "User-Agent"))
+                        str
+                        not-empty)]
+    {:request-headers {"user-agent" (truncate-str ua header-value-limit)}}))
 
 (defn- record!
   ([kind method url status start-ns]
@@ -153,12 +188,14 @@
         (re-find #"(?i)^basic(\s|$)" auth) "basic"
         :else "other"))))
 
-(defn- with-auth [details req]
-  (assoc (or details {}) :auth (auth-kind req)))
+(defn- with-request-meta [details req]
+  (merge (or details {})
+         {:auth (auth-kind req)}
+         (request-header-details req)))
 
 (defn wrap-perf
-  "clj-http middleware: record method, url, status, duration, auth kind, and
-  (when safe) response headers / body preview."
+  "clj-http middleware: record method, url, status, duration, auth kind,
+  User-Agent, redirect URL (when followed), and response headers / body preview."
   [client]
   (fn
     ([req]
@@ -166,27 +203,27 @@
        (try
          (let [resp (client req)]
            (record! :madek (:method req) (request-url req) (:status resp) start
-                    (with-auth (response-details resp) req))
+                    (with-request-meta (response-details resp) req))
            resp)
          (catch Exception e
            (record! :madek (:method req) (request-url req) (error-status e) start
-                    (with-auth (exception-details e) req))
+                    (with-request-meta (exception-details e) req))
            (throw e)))))
     ([req respond raise]
      (let [start (System/nanoTime)]
        (client req
                (fn [resp]
                  (record! :madek (:method req) (request-url req) (:status resp) start
-                          (with-auth (response-details resp) req))
+                          (with-request-meta (response-details resp) req))
                  (respond resp))
                (fn [e]
                  (record! :madek (:method req) (request-url req) (error-status e) start
-                          (with-auth (exception-details e) req))
+                          (with-request-meta (exception-details e) req))
                  (raise e)))))))
 
 (def middleware
-  "clj-http default-middleware plus timing (outermost)."
-  (conj (vec http-client/default-middleware) wrap-perf))
+  "clj-http stack with keep-auth redirects (inside JSON coercion) + timing."
+  (http-redirects/build-middleware wrap-perf))
 
 (defn- skip-local? [uri]
   (or (string/starts-with? uri "/chsk")
@@ -209,9 +246,9 @@
                                               (:headers resp)
                                               (:body resp)))]
               (record! :local (:request-method request) uri (:status resp) start
-                       (with-auth details request))
+                       (with-request-meta details request))
               resp)
             (catch Throwable e
               (record! :local (:request-method request) uri "ERR" start
-                       (with-auth (exception-details e) request))
+                       (with-request-meta (exception-details e) request))
               (throw e))))))))

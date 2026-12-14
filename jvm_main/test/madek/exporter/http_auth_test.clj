@@ -1,8 +1,11 @@
 (ns madek.exporter.http-auth-test
   (:require
+   [clj-http.client]
    [clojure.test :refer [deftest is testing]]
+   [madek.exporter.http-redirects :as http-redirects]
    [madek.exporter.perf-log :as perf-log]
    [madek.exporter.server.http-server :as http-server]
+   [madek.exporter.state :as state]
    [madek.exporter.utils :as utils]))
 
 (defn- handler [_]
@@ -17,6 +20,98 @@
     (is (= "token t" (get-in token-opts [:headers "authorization"])))
     (is (= ua (get-in basic-opts [:headers "user-agent"])))
     (is (= ua (utils/http-user-agent)))))
+
+(deftest wrap-redirects-keep-auth-resends-authorization
+  "medienarchiv.zhdk.ch /api → 307 → zhdk.medienarchiv.ch must keep the token."
+  (let [calls (atom [])
+        client (fn [req]
+                 (swap! calls conj (select-keys req [:url :headers :request-method
+                                                     :redirect-strategy]))
+                 (cond
+                   (= (:url req) "https://alias.example/api/")
+                   {:status 307
+                    :headers {"location" "https://cf.example/api/"}
+                    :body ""}
+
+                   (= (:url req) "https://cf.example/api/")
+                   {:status 200 :headers {} :body "ok"}
+
+                   :else
+                   {:status 404 :headers {} :body "missing"}))
+        wrapped (http-redirects/wrap-redirects-keep-auth client)
+        resp (wrapped {:url "https://alias.example/api/"
+                       :request-method :get
+                       :headers {"authorization" "token secret"
+                                 "user-agent" "MadekExporter/test"}})]
+    (is (= 200 (:status resp)))
+    (is (= "ok" (:body resp)))
+    (is (= 2 (count @calls)))
+    (is (= :none (:redirect-strategy (first @calls))))
+    (is (= "token secret"
+           (get-in (second @calls) [:headers "authorization"])))
+    (is (= "https://cf.example/api/" (:url (second @calls))))))
+
+(deftest keep-auth-middleware-sits-before-json-coercion
+  "307 HTML must not hit wrap-output-coercion before redirects are followed."
+  (let [stack (vec (http-redirects/build-middleware))
+        keep-idx (.indexOf stack http-redirects/wrap-redirects-keep-auth)
+        coerce-idx (.indexOf stack clj-http.client/wrap-output-coercion)]
+    (is (pos? keep-idx))
+    (is (pos? coerce-idx))
+    (is (< keep-idx coerce-idx)
+        "keep-auth must be closer to the HTTP client than JSON coercion")))
+
+(deftest wrap-redirects-keep-auth-detects-cloudflare-challenge
+  (let [client (fn [_req]
+                 {:status 403
+                  :headers {"Server" "cloudflare"}
+                  :body "<title>Just a moment...</title>"})
+        wrapped (http-redirects/wrap-redirects-keep-auth client)]
+    (is (thrown-with-msg?
+         clojure.lang.ExceptionInfo
+         #"blocked.*VPN"
+         (wrapped {:url "https://cf.example/api/"
+                   :request-method :get
+                   :headers {"authorization" "token x"}})))))
+
+(deftest adopt-suggested-url-after-alias-api-redirect
+  (let [prev @state/db]
+    (try
+      (reset! state/db
+              {:connection {:url "https://medienarchiv.zhdk.ch"}})
+      (let [calls (atom [])
+            client (fn [req]
+                     (swap! calls conj (:url req))
+                     (cond
+                       (= (:url req) "https://medienarchiv.zhdk.ch/api")
+                       {:status 307
+                        :headers {"location" "https://zhdk.medienarchiv.ch/api"}
+                        :body "<html>307</html>"}
+
+                       (= (:url req) "https://zhdk.medienarchiv.ch/api")
+                       {:status 200
+                        :headers {"content-type" "application/json-roa+json"}
+                        :body "{\"ok\":true}"}
+
+                       :else
+                       {:status 404 :headers {} :body ""}))
+            wrapped (http-redirects/wrap-redirects-keep-auth client)
+            resp (wrapped {:url "https://medienarchiv.zhdk.ch/api"
+                           :request-method :get
+                           :headers {"authorization" "token secret"}})]
+        (is (= 200 (:status resp)))
+        (is (= ["https://medienarchiv.zhdk.ch/api"
+                "https://zhdk.medienarchiv.ch/api"]
+               @calls))
+        (is (= "https://zhdk.medienarchiv.ch"
+               (get-in @state/db [:connection :suggested-url])))
+        (is (= "https://zhdk.medienarchiv.ch/api"
+               (state/connection-entry-point)))
+        (is (true? (:madek/redirected resp)))
+        (is (= "https://zhdk.medienarchiv.ch/api"
+               (:madek/redirect-url resp))))
+      (finally
+        (reset! state/db prev)))))
 
 (deftest perf-log-auth-kind
   (is (= "none" (perf-log/auth-kind {})))

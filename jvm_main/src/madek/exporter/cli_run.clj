@@ -54,7 +54,7 @@
       (let [target-dir (utils/validate-target-directory
                         (or (:download-dir options)
                             (get-in @state/db [:download :target-directory])))
-            entry-point (str (-> @state/db :connection :url) "/api")
+            entry-point (state/connection-entry-point)
             http-opts (state/connection-http-options)]
         (export/download-media-entry
          media-entry-id

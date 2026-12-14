@@ -33,12 +33,23 @@
 
 ;### connection params ########################################################
 
-(defn connection-entry-point
-  "Default Madek API entry-point for the current connection (:api ROA)."
+(defn connection-base-url
+  "Configured Madek origin (user-entered; may be the short host alias)."
   []
-  (let [url (or (-> @db :connection :url)
-                (throw (ex-info "The connection entry-point is not available at this time." {})))]
-    (str url "/api")))
+  (or (some-> @db :connection :url presence)
+      (throw (ex-info "The connection URL is not available at this time." {}))))
+
+(defn connection-api-base-url
+  "Origin for JSON-ROA `/api`. Prefers `:suggested-url` after an alias →
+  canonical redirect (e.g. medienarchiv.zhdk.ch → zhdk.medienarchiv.ch)."
+  []
+  (or (some-> @db :connection :suggested-url presence)
+      (connection-base-url)))
+
+(defn connection-entry-point
+  "Default Madek JSON-ROA entry-point (`{api-base}/api`)."
+  []
+  (str (connection-api-base-url) "/api"))
 
 (defn connection-http-options []
   (let [stored (or (-> @db :connection :http-options)

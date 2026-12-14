@@ -5,6 +5,7 @@
    [clojure.string :as string]
    [json-roa.client.core :as roa]
    [madek.exporter.download-log-lines :as download-log-lines]
+   [madek.exporter.http-redirects :as http-redirects]
    [madek.exporter.perf-log :as perf-log]
    [madek.exporter.state :as state]))
 
@@ -77,8 +78,8 @@
                (raise e))))))
 
 (def middleware
-  "default-middleware plus timing and request logging (outermost)."
-  (conj (vec http-client/default-middleware) perf-log/wrap-perf wrap-log))
+  "clj-http stack with keep-auth redirects, timing, and request logging."
+  (http-redirects/build-middleware perf-log/wrap-perf wrap-log))
 
 (defn get-root
   "Like `roa/get-root`, but records each HTTP call while a download is active."

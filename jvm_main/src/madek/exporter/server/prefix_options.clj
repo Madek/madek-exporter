@@ -8,11 +8,12 @@
    [madek.exporter.api :as api]
    [madek.exporter.api-v2 :as api-v2]
    [madek.exporter.export.files :as export-files]
+   [madek.exporter.http-redirects :as http-redirects]
    [madek.exporter.perf-log :as perf-log]
    [madek.exporter.state :as state]
    [madek.exporter.utils :refer [presence]]
    [ring.util.response :refer [response]]
-   [taoensso.timbre :refer [info]])
+   [taoensso.timbre :refer [info warn]])
   (:import
    [java.util.concurrent ExecutionException ExecutorService Future Executors]))
 
@@ -31,12 +32,31 @@
   (when (aborted? gen)
     (throw (ex-info "Prefix options aborted" {:type :prefix-options-aborted}))))
 
+(defn- cloudflare-or-html-parse-error? [e]
+  (boolean
+   (loop [e e]
+     (when e
+       (let [data (ex-data e)
+             msg (or (ex-message e) "")]
+         (if (or (:cloudflare data)
+                 (= :cloudflare-blocked (:type data))
+                 (re-find #"(?i)Unexpected character\s*\('<'|Just a moment|cf_chl_|blocked.*VPN"
+                          msg))
+           true
+           (recur (when (instance? Throwable e) (.getCause ^Throwable e)))))))))
+
 (defn- client-error-body [e]
-  (let [msg (or (ex-message e) "Internal error")
-        typ (:type (ex-data e))]
+  (let [data (ex-data e)
+        typ (:type data)
+        raw (or (ex-message e) "Internal error")
+        msg (if (cloudflare-or-html-parse-error? e)
+              http-redirects/cloudflare-blocked-message
+              raw)]
     (logging/error e "prefix-options failed")
     (cond-> {:message msg}
-      typ (assoc :type typ))))
+      typ (assoc :type typ)
+      (cloudflare-or-html-parse-error? e) (assoc :cloudflare true
+                                                 :type (or typ :cloudflare-blocked)))))
 
 (defn- api-root []
   (roa/get-root (state/connection-entry-point)
@@ -158,14 +178,33 @@
        (get-in request [:query-params :api-mode])
        (api/current-mode))))
 
+(defn- via-api-with-v2-fallback
+  "Prefer JSON-ROA `/api`. If Cloudflare blocks the canonical host after the
+  alias 307, fall back to `/api-v2` on the configured alias."
+  [gen id entity-type title]
+  (try
+    (via-api gen id entity-type title)
+    (catch Exception e
+      (if (cloudflare-or-html-parse-error? e)
+        (do (warn e "prefix-options /api failed; falling back to /api-v2")
+            (via-api-v2 gen id entity-type title))
+        (throw e)))))
+
 (defn handler
   "All text meta-keys from the Madek catalog, joined with the step-1 entity's
-  values. API selection: api → `/api`, api-v2 → `/api-v2`, both → `/api`."
+  values. API selection: api → `/api` (CF → `/api-v2` fallback),
+  api-v2 → `/api-v2`, both → `/api` with the same fallback."
   [request]
   (catcher/snatch
    {:return-fn (fn [e]
-                 (if (= :prefix-options-aborted (:type (ex-data e)))
+                 (cond
+                   (= :prefix-options-aborted (:type (ex-data e)))
                    {:status 499 :body {:aborted true}}
+
+                   (cloudflare-or-html-parse-error? e)
+                   {:status 403 :body (client-error-body e)}
+
+                   :else
                    {:status 500 :body (client-error-body e)}))}
    (let [{id :uuid entity-type :type title :title} (-> @state/db :download :entity)
          mode (api-mode request)]
@@ -174,7 +213,8 @@
        (let [gen (abort!)]
          (info "prefix-options" {:api-mode mode
                                  :entity-id id
-                                 :entity-type entity-type})
+                                 :entity-type entity-type
+                                 :api-entry (state/connection-entry-point)})
          (case mode
            :api-v2 (via-api-v2 gen id entity-type title)
-           (via-api gen id entity-type title)))))))
+           (via-api-with-v2-fallback gen id entity-type title)))))))

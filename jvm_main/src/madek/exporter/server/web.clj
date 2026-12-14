@@ -13,7 +13,9 @@
    [logbug.debug :as debug :refer [I>]]
    [logbug.ring :as logbug-ring :refer [wrap-handler-with-logging]]
    [madek.exporter.api :as api]
+   [madek.exporter.api-v2 :as api-v2]
    [madek.exporter.connection :as connection]
+   [madek.exporter.http-redirects :as http-redirects]
    [madek.exporter.export :as export]
    [madek.exporter.export.api-v2 :as export-api-v2]
    [madek.exporter.export.compare :as export-compare]
@@ -40,11 +42,23 @@
 ;### download entity ##########################################################
 
 (defn- client-error-body [e]
-  (let [msg (or (ex-message e) "Internal error")
-        typ (:type (ex-data e))]
+  (let [data (ex-data e)
+        typ (:type data)
+        raw (or (ex-message e) "Internal error")
+        msg (cond
+              (or (:cloudflare data) (= :cloudflare-blocked typ))
+              http-redirects/cloudflare-blocked-message
+
+              (re-find #"(?i)Unexpected character\s*\('<'|Just a moment|cf_chl_"
+                       raw)
+              http-redirects/cloudflare-blocked-message
+
+              :else raw)]
     (logging/error e "request failed")
     (cond-> {:message msg}
-      typ (assoc :type typ))))
+      typ (assoc :type typ)
+      (or (:cloudflare data) (= :cloudflare-blocked typ))
+      (assoc :cloudflare true))))
 
 (defn- coerce-target-directory! [path]
   (try
@@ -66,17 +80,62 @@
       :body (-> resolved
                 (update :entity-type name))})))
 
-(defn download-step1
-  "Resolve entity title via Madek `/api` (JSON-ROA) only — independent of
-  export `:api-mode` (including `:both` / api + api-v2).
+(defn- step1-title-via-roa [id entity-type]
+  (let [entity (-> (roa/get-root (state/connection-entry-point)
+                                 :default-conn-opts (state/connection-http-options)
+                                 :default-middleware perf-log/middleware)
+                   (roa/relation entity-type)
+                   (roa/get {:id id}))]
+    (-> entity
+        (roa/relation :meta-data)
+        (roa/get {:meta_keys (json/write-str ["madek_core:title"])})
+        roa/coll-seq first (roa/get {}) roa/data :value)))
 
-  Accepts UUID URLs or speaking URLs (resolved via HTML before the API call)."
+(defn- step1-title-via-api-v2 [id entity-type]
+  (api-v2/fetch-title (api/entry-point :api-v2)
+                      (state/connection-http-options)
+                      entity-type
+                      id))
+
+(defn- cloudflare-or-html-parse-error? [e]
+  (let [data (ex-data e)
+        msg (or (ex-message e) "")]
+    (boolean
+     (or (:cloudflare data)
+         (= :cloudflare-blocked (:type data))
+         (re-find #"(?i)Unexpected character\s*\('<'|Just a moment|cf_chl_|blocked.*VPN"
+                  msg)))))
+
+(defn- step1-fetch-title
+  "Prefer JSON-ROA `/api`. If Cloudflare blocks the CF host after the alias
+  307, fall back to `/api-v2` (served on the alias without redirect)."
+  [id entity-type]
+  (let [availability (or (-> @state/db :connection :availability)
+                         (-> @state/db :connection :api-status :availability))]
+    (if (= :api-v2 availability)
+      (step1-title-via-api-v2 id entity-type)
+      (try
+        (step1-title-via-roa id entity-type)
+        (catch Exception e
+          (if (cloudflare-or-html-parse-error? e)
+            (do (logging/warn e "step1 /api failed; falling back to /api-v2")
+                (step1-title-via-api-v2 id entity-type))
+            (throw e)))))))
+
+(defn download-step1
+  "Resolve entity title for the download form.
+
+  Prefers Madek `/api` (JSON-ROA). Falls back to `/api-v2` when `/api` is
+  Cloudflare-blocked (common on the ZHdK host alias redirect).
+
+  Accepts UUID URLs or speaking URLs (resolved before the title fetch)."
   [request]
   (catcher/snatch
    {:return-fn (fn [e]
                  {:status (cond
                             (= :invalid-target-directory (:type (ex-data e))) 422
                             (= :resolve-entity-url-failed (:type (ex-data e))) 422
+                            (= :cloudflare-blocked (:type (ex-data e))) 403
                             :else 500)
                   :body (client-error-body e)})}
    (let [body (:body request)
@@ -89,15 +148,7 @@
                        (throw (ex-info "Unknown entity type"
                                        {:type :resolve-entity-url-failed})))
          target-dir (coerce-target-directory! (:target-directory body))
-         entity (-> (roa/get-root (str (-> @state/db :connection :url) "/api")
-                                  :default-conn-opts (state/connection-http-options)
-                                  :default-middleware perf-log/middleware)
-                    (roa/relation entity-type)
-                    (roa/get {:id id}))
-         title (-> entity
-                   (roa/relation :meta-data)
-                   (roa/get {:meta_keys (json/write-str ["madek_core:title"])})
-                   roa/coll-seq first (roa/get {}) roa/data :value)]
+         title (step1-fetch-title id entity-type)]
      (do (swap! state/db
                 (fn [db dl-entity target-dir]
                   (deep-merge db

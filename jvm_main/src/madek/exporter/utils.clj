@@ -156,7 +156,10 @@
   (cond-> (dissoc (or connection {}) :http-options)
     (:http-options connection)
     (assoc :authenticated? (authenticated-http-options? (:http-options connection))
-           :http-options-present true)))
+           :http-options-present true)
+    ;; Keep suggested-url visible (canonical host after alias redirect).
+    (:suggested-url connection)
+    (assoc :suggested-url (:suggested-url connection))))
 
 (defn client-safe-db
   "DB view for Electron clients — never includes Madek auth material."

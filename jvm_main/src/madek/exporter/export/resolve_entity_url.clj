@@ -240,7 +240,10 @@
   (let [base-opts (-> (state/connection-http-options)
                       (assoc :as :text
                              :throw-exceptions false
+                             ;; Disable HttpClient auto-redirects; we re-send
+                             ;; Authorization ourselves on cross-host 307s.
                              :follow-redirects false
+                             :redirect-strategy :none
                              :coerce :false)
                       (update :headers
                               merge

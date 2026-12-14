@@ -239,10 +239,12 @@
               term)
             (concat
              ((juxt :kind :method :status :ms :thread :url :at :auth
-                    :body-preview :cloudflare-challenge)
+                    :body-preview :cloudflare-challenge :redirect-url
+                    :redirect-from :redirected)
               entry)
              [(route-pattern (:url entry))]
-             (map str (vals (:headers entry)))))))
+             (map str (vals (:headers entry)))
+             (map str (vals (:request-headers entry)))))))
 
 (defn- unique-sorted [xs]
   (->> xs (remove string/blank?) distinct sort vec))
@@ -309,17 +311,40 @@
               :total (reduce + 0 ms)
               :max (if (seq ms) (apply max ms) 0)})]))
 
+(defn- headers-table [headers]
+  [:table.table.table-condensed {:style {:margin-bottom 0}}
+   [:tbody
+    (for [[k v] (sort-by (comp str first) headers)]
+      ^{:key (str k)}
+      [:tr
+       [:th {:style {:width "30%" :white-space "nowrap"}} [:code (str k)]]
+       [:td {:style {:word-break "break-all"}} (str v)]])]])
+
+(defn- redirected? [entry]
+  (boolean (or (:redirected entry)
+               (and (:redirect-url entry)
+                    (:redirect-from entry)
+                    (not= (:redirect-url entry) (:redirect-from entry))))))
+
+(defn- response-headers-for-display
+  "Response headers plus followed redirect URL when present."
+  [{:keys [headers redirect-url redirect-from] :as entry}]
+  (cond-> (into {} headers)
+    (redirected? entry) (assoc "redirected" "true")
+    redirect-from (assoc "redirect-from" redirect-from)
+    redirect-url (assoc "redirect-url" redirect-url)))
+
+(defn- perf-request-headers-view [request-headers]
+  (when (seq request-headers)
+    [:div {:style {:margin-bottom "0.75em"}}
+     [:h5 {:style {:margin-top 0}} (i18n/t :debug/perf-request-headers)]
+     [headers-table request-headers]]))
+
 (defn- perf-headers-view [headers]
   (when (seq headers)
     [:div {:style {:margin-bottom "0.75em"}}
      [:h5 {:style {:margin-top 0}} (i18n/t :debug/perf-headers)]
-     [:table.table.table-condensed {:style {:margin-bottom 0}}
-      [:tbody
-       (for [[k v] (sort-by (comp str first) headers)]
-         ^{:key (str k)}
-         [:tr
-          [:th {:style {:width "30%" :white-space "nowrap"}} [:code (str k)]]
-          [:td {:style {:word-break "break-all"}} (str v)]])]]]))
+     [headers-table headers]]))
 
 (defn- perf-body-view [body]
   (when (seq body)
@@ -331,6 +356,34 @@
                     :word-break "break-word"
                     :margin-bottom 0}}
       body]]))
+
+(defn- perf-redirect-banner [entry]
+  (when (redirected? entry)
+    [:div.alert.alert-info {:style {:margin-bottom "0.75em"}}
+     [:strong (i18n/t :debug/perf-redirected)]
+     (when (and (:redirect-from entry) (:redirect-url entry))
+       [:div {:style {:margin-top "0.35em" :word-break "break-all"}}
+        [:code (:redirect-from entry)]
+        " → "
+        [:code (:redirect-url entry)]])]))
+
+(defn- perf-entry-details [entry]
+  (let [req-headers (:request-headers entry)
+        resp-headers (response-headers-for-display entry)
+        body (:body-preview entry)]
+    [:div
+     (when (:cloudflare-challenge entry)
+       [:div.alert.alert-warning {:style {:margin-bottom "0.75em"}}
+        (i18n/t :debug/perf-cloudflare-challenge)])
+     [perf-redirect-banner entry]
+     (if (or (seq req-headers) (seq resp-headers) (seq body)
+             (redirected? entry))
+       [:div
+        [perf-request-headers-view req-headers]
+        [perf-headers-view resp-headers]
+        [perf-body-view body]]
+       [:p.text-muted {:style {:margin 0}}
+        (i18n/t :debug/perf-no-details)])]))
 
 (defn- response-panel [title entry]
   [:div {:style {:flex "1 1 0"
@@ -346,35 +399,20 @@
        " · " [:span.text-muted (str (:ms entry) " ms")]]
       [:p {:style {:word-break "break-all" :margin-bottom "0.75em"}}
        [:code (:url entry)]]
-      (when (:cloudflare-challenge entry)
-        [:div.alert.alert-warning {:style {:margin-bottom "0.75em"}}
-         (i18n/t :debug/perf-cloudflare-challenge)])
-      (if (or (seq (:headers entry)) (seq (:body-preview entry)))
-        [:div
-         [perf-headers-view (:headers entry)]
-         [perf-body-view (:body-preview entry)]]
-        [:p.text-muted {:style {:margin 0}}
-         (i18n/t :debug/perf-no-details)])]
+      [perf-entry-details entry]]
      [:p.text-muted {:style {:margin 0}}
       (i18n/t :debug/failed-no-equivalent)])])
 
-(defn- perf-detail-row [{:keys [headers body-preview cloudflare-challenge] :as entry}]
+(defn- perf-detail-row [entry]
   [:tr.perf-detail
    [:td {:col-span 8 :style {:background "#f9f9f9"}}
-    (when cloudflare-challenge
-      [:div.alert.alert-warning {:style {:margin-bottom "0.75em"}}
-       (i18n/t :debug/perf-cloudflare-challenge)])
-    (if (or (seq headers) (seq body-preview))
-      [:div
-       [perf-headers-view headers]
-       [perf-body-view body-preview]]
-      [:p.text-muted {:style {:margin 0}}
-       (i18n/t :debug/perf-no-details)])]])
+    [perf-entry-details entry]]])
 
 (defn- perf-row [{:keys [id kind at method url status ms thread auth
                          cloudflare-challenge] :as entry}]
   (let [expanded? (contains? @perf-expanded* id)
-        auth-label (if (string/blank? (str auth)) "none" (str auth))]
+        auth-label (if (string/blank? (str auth)) "none" (str auth))
+        was-redirected? (redirected? entry)]
     [:tbody
      [:tr {:class (cond-> []
                     (failed-status? status) (conj "danger")
@@ -389,6 +427,9 @@
       [:td method]
       [:td
        status
+       (when was-redirected?
+         [:span.label.label-info {:style {:margin-left "0.4em"}}
+          (i18n/t :debug/perf-redirected-label)])
        (when cloudflare-challenge
          [:span.label.label-warning {:style {:margin-left "0.4em"}}
           "Cloudflare"])]
@@ -397,7 +438,11 @@
       [:td.text-muted thread]
       [:td {:style {:word-break "break-all"}}
        (if expanded? "▾ " "▸ ")
-       url]]
+       url
+       (when (and was-redirected? (:redirect-url entry))
+         [:div.text-muted {:style {:margin-top "0.2em" :font-size "0.9em"}}
+          "→ " [:code (:redirect-url entry)]])]
+     ]
      (when expanded?
        [perf-detail-row entry])]))
 
