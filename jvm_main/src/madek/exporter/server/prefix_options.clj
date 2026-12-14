@@ -7,6 +7,7 @@
    [logbug.catcher :as catcher]
    [madek.exporter.api :as api]
    [madek.exporter.api-v2 :as api-v2]
+   [madek.exporter.connection :as connection]
    [madek.exporter.export.files :as export-files]
    [madek.exporter.http-redirects :as http-redirects]
    [madek.exporter.perf-log :as perf-log]
@@ -187,6 +188,7 @@
     (catch Exception e
       (if (cloudflare-or-html-parse-error? e)
         (do (warn e "prefix-options /api failed; falling back to /api-v2")
+            (connection/note-roa-cloudflare-blocked!)
             (via-api-v2 gen id entity-type title))
         (throw e)))))
 

@@ -98,20 +98,27 @@
                       id))
 
 (defn- cloudflare-or-html-parse-error? [e]
-  (let [data (ex-data e)
-        msg (or (ex-message e) "")]
-    (boolean
-     (or (:cloudflare data)
-         (= :cloudflare-blocked (:type data))
-         (re-find #"(?i)Unexpected character\s*\('<'|Just a moment|cf_chl_|blocked.*VPN"
-                  msg)))))
+  (boolean
+   (loop [e e]
+     (when e
+       (let [data (ex-data e)
+             msg (or (ex-message e) "")]
+         (if (or (:cloudflare data)
+                 (= :cloudflare-blocked (:type data))
+                 (re-find #"(?i)Unexpected character\s*\('<'|Just a moment|cf_chl_|blocked.*VPN"
+                          msg))
+           true
+           (recur (when (instance? Throwable e) (.getCause ^Throwable e)))))))))
+
+(defn- connection-availability []
+  (or (-> @state/db :connection :availability)
+      (-> @state/db :connection :api-status :availability)))
 
 (defn- step1-fetch-title
   "Prefer JSON-ROA `/api`. If Cloudflare blocks the CF host after the alias
   307, fall back to `/api-v2` (served on the alias without redirect)."
   [id entity-type]
-  (let [availability (or (-> @state/db :connection :availability)
-                         (-> @state/db :connection :api-status :availability))]
+  (let [availability (connection-availability)]
     (if (= :api-v2 availability)
       (step1-title-via-api-v2 id entity-type)
       (try
@@ -119,6 +126,7 @@
         (catch Exception e
           (if (cloudflare-or-html-parse-error? e)
             (do (logging/warn e "step1 /api failed; falling back to /api-v2")
+                (connection/note-roa-cloudflare-blocked!)
                 (step1-title-via-api-v2 id entity-type))
             (throw e)))))))
 
@@ -336,11 +344,14 @@
          prefix-meta-key (-> @state/db :download :prefix_meta_key presence)
          base-url (-> @state/db :connection :url)
          api-mode (api/current-mode)
+         ;; ROA runs use `:suggested-url` (canonical host after alias redirect).
          runs (api/export-runs base-url target-dir api-mode)
          ;; Capture pool after stop/reset so we use the fresh manager.
          http-options (state/connection-http-options)]
      (info "download" {:api-mode api-mode
-                       :runs (mapv #(select-keys % [:label :transport :target-dir]) runs)})
+                       :suggested-url (get-in @state/db [:connection :suggested-url])
+                       :runs (mapv #(select-keys % [:label :transport :target-dir :entry-point])
+                                   runs)})
      (when download-meta-data-schema?
        (doseq [run runs]
          (download-meta-data-schema-for-run! run http-options)))

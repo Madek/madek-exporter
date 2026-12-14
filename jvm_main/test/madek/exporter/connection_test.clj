@@ -177,6 +177,23 @@
     (is (nil? (connection/coerce-api-mode neither :api)))
     (is (nil? (connection/coerce-api-mode neither :both)))))
 
+(deftest note-roa-cloudflare-blocked-keeps-api-mode
+  (swap! state/db assoc :connection
+         {:url "https://example.test"
+          :api-mode :api
+          :availability :both
+          :api-status {:api {:available true}
+                       :api-v2 {:available true}
+                       :availability :both}})
+  (connection/note-roa-cloudflare-blocked!)
+  (let [conn (:connection @state/db)]
+    (is (false? (get-in conn [:api-status :api :available])))
+    (is (= :blocked (get-in conn [:api-status :api :reason])))
+    (is (true? (get-in conn [:api-status :api-v2 :available])))
+    (is (= :api-v2 (:availability conn)))
+    ;; Download must keep ROA mode and use :suggested-url, not switch to api-v2.
+    (is (= :api (:api-mode conn)))))
+
 (deftest probe-without-credentials
   (require-fake!)
   (let [{:keys [api api-v2 availability]} (connection/probe-apis fake-base-url {})]

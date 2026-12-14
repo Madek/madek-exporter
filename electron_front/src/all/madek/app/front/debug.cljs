@@ -216,18 +216,22 @@
 (defn- status-key [status]
   (str status))
 
+(defn- opposite-api-tag [tag]
+  (case tag :api :api-v2 :api-v2 :api nil))
+
 (defn- find-equivalent
-  "Best captured counterpart for entry (same method + api-neutral path)."
+  "Best captured /api ↔ /api-v2 counterpart (same method + api-neutral path).
+  Never pairs two /api (or two /api-v2) retries — that is not a Gegenstück."
   [entry by-key]
   (let [key (match-key entry)
         tag (api-tag (:url entry))
-        candidates (or (get by-key key) [])
-        others (filter #(not= (:id %) (:id entry)) candidates)
-        opposite (when tag
-                   (filter #(= (case tag :api :api-v2 :api)
-                               (api-tag (:url %)))
-                           others))]
-    (or (last opposite) (last others))))
+        want (opposite-api-tag tag)
+        candidates (or (get by-key key) [])]
+    (when want
+      (->> candidates
+           (filter #(and (not= (:id %) (:id entry))
+                         (= want (api-tag (:url %)))))
+           last))))
 
 (defn- entries-by-match-key [entries]
   (group-by match-key entries))
@@ -535,8 +539,8 @@
     :api-v2 (i18n/t :debug/failed-side-api-v2)
     (i18n/t :debug/failed-side-failed)))
 
-(defn- failed-equiv-label [entry]
-  (case (api-tag (:url entry))
+(defn- failed-equiv-label [entry expected-tag]
+  (case (or (when entry (api-tag (:url entry))) expected-tag)
     :api (i18n/t :debug/failed-side-api)
     :api-v2 (i18n/t :debug/failed-side-api-v2)
     (i18n/t :debug/failed-side-equivalent)))
@@ -544,7 +548,8 @@
 (defn- failed-row [{:keys [entry equivalent]}]
   (let [id (:id entry)
         expanded? (contains? @failed-expanded* id)
-        tag (api-tag (:url entry))]
+        tag (api-tag (:url entry))
+        want (opposite-api-tag tag)]
     [:div {:style {:margin-bottom "0.75em"
                    :border "1px solid #eee"
                    :border-radius "2px"}}
@@ -578,7 +583,7 @@
                       :padding "0.75em"
                       :background "#f9f9f9"}}
         [response-panel (failed-side-label entry) entry]
-        [response-panel (failed-equiv-label equivalent) equivalent]])]))
+        [response-panel (failed-equiv-label equivalent want) equivalent]])]))
 
 (defn- failed-controls []
   [:div.form-inline {:style {:margin-bottom "1em"}}

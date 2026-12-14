@@ -141,9 +141,6 @@
                        :follow-redirects false))
       to-get? (dissoc :body :body-type))))
 
-(defn- ok-status? [status]
-  (and (integer? status) (<= 200 status 299)))
-
 (defn- with-redirect-meta [resp start-url final-url]
   (let [start (normalize-base start-url)
         final (normalize-base final-url)
@@ -172,8 +169,10 @@
 
 (defn- finish-response! [start-url final-req resp]
   (let [final-url (request-url final-req)]
-    (when (ok-status? (:status resp))
-      (adopt-suggested-url! start-url final-url))
+    ;; Adopt before CF throw: alias → canonical `/api` redirect must update
+    ;; `:suggested-url` even when Cloudflare then blocks, so download/ROA
+    ;; retries hit `zhdk.medienarchiv.ch` directly instead of the alias again.
+    (adopt-suggested-url! start-url final-url)
     (maybe-throw-cloudflare! resp start-url final-url)))
 
 (defn wrap-redirects-keep-auth

@@ -238,6 +238,28 @@
       v2? :api-v2
       :else :neither)))
 
+(defn note-roa-cloudflare-blocked!
+  "Mark JSON-ROA `/api` as blocked in api-status after a live Cloudflare hit.
+  Does not change `:api-mode` — download keeps using `/api` on `:suggested-url`
+  (canonical host). step1/prefix-options may still call `/api-v2` for a one-off
+  title/options fetch."
+  []
+  (swap! state/db update :connection
+         (fn [conn]
+           (if-not (seq conn)
+             conn
+             (let [api-status (-> (or (:api-status conn) {})
+                                  (assoc-in [:api :available] false)
+                                  (assoc-in [:api :reason] :blocked)
+                                  (assoc-in [:api :error] cloudflare-blocked-message)
+                                  (assoc-in [:api :server] "cloudflare"))
+                   api-status (assoc api-status
+                                     :availability
+                                     (availability-summary api-status))]
+               (assoc conn
+                      :api-status api-status
+                      :availability (:availability api-status)))))))
+
 (defn api-mode-allowed?
   "True when the selected api-mode is covered by the probe results.
   Modes: :api | :api-v2 | :both (also accepts string names)."

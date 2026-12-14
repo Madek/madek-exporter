@@ -113,6 +113,42 @@
       (finally
         (reset! state/db prev)))))
 
+(deftest adopt-suggested-url-even-when-cloudflare-blocks
+  "Alias 307 → canonical `/api` must set :suggested-url before the CF throw,
+  so later download/ROA uses zhdk.medienarchiv.ch directly."
+  (let [prev @state/db]
+    (try
+      (reset! state/db
+              {:connection {:url "https://medienarchiv.zhdk.ch"}})
+      (let [client (fn [req]
+                     (cond
+                       (= (:url req) "https://medienarchiv.zhdk.ch/api")
+                       {:status 307
+                        :headers {"location" "https://zhdk.medienarchiv.ch/api"}
+                        :body ""}
+
+                       (= (:url req) "https://zhdk.medienarchiv.ch/api")
+                       {:status 403
+                        :headers {"Server" "cloudflare"
+                                  "cf-mitigated" "challenge"}
+                        :body "Attention Required! | Cloudflare"}
+
+                       :else
+                       {:status 404 :headers {} :body ""}))
+            wrapped (http-redirects/wrap-redirects-keep-auth client)]
+        (is (thrown-with-msg?
+             clojure.lang.ExceptionInfo
+             #"blocked.*VPN"
+             (wrapped {:url "https://medienarchiv.zhdk.ch/api"
+                       :request-method :get
+                       :headers {"authorization" "token secret"}})))
+        (is (= "https://zhdk.medienarchiv.ch"
+               (get-in @state/db [:connection :suggested-url])))
+        (is (= "https://zhdk.medienarchiv.ch/api"
+               (state/connection-entry-point))))
+      (finally
+        (reset! state/db prev)))))
+
 (deftest perf-log-auth-kind
   (is (= "none" (perf-log/auth-kind {})))
   (is (= "token" (perf-log/auth-kind {:headers {"authorization" "token secret"}})))
