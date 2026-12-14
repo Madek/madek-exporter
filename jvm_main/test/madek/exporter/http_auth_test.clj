@@ -156,6 +156,25 @@
   (is (= "basic" (perf-log/auth-kind {:basic-auth ["u" "p"]})))
   (is (= "other" (perf-log/auth-kind {:headers {"authorization" "Bearer x"}}))))
 
+(deftest perf-log-records-authorization-for-curl
+  (perf-log/clear!)
+  (let [client (fn [req]
+                 {:status 200
+                  :headers {"content-type" "application/json"}
+                  :body "{}"})
+        wrapped (perf-log/wrap-perf client)]
+    (wrapped {:url "https://example.test/api"
+              :method :get
+              :headers {"authorization" "token secret-token"
+                        "user-agent" "MadekExporter/test"
+                        "accept" "application/json-roa+json"}})
+    (let [entry (last (perf-log/entries))
+          headers (:request-headers entry)]
+      (is (= "token" (:auth entry)))
+      (is (= "token secret-token" (get headers "authorization")))
+      (is (= "MadekExporter/test" (get headers "user-agent")))
+      (is (= "application/json-roa+json" (get headers "accept"))))))
+
 (deftest basic-auth-rejects-missing-header
   (let [app (http-server/wrap-http-basic-auth handler "secret")
         resp (app {:headers {}})]

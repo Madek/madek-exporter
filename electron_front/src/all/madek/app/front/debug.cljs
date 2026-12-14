@@ -338,11 +338,70 @@
     redirect-from (assoc "redirect-from" redirect-from)
     redirect-url (assoc "redirect-url" redirect-url)))
 
+(defonce curl-copied* (reagent/atom nil))
+
+(defn- shell-quote [s]
+  (str "'" (string/replace (str s) "'" "'\\''") "'"))
+
+(defn- local-jvm-base []
+  (when-let [port (some-> @state/electron-main-db :jvm-process :port)]
+    (str "http://localhost:" port)))
+
+(defn- curl-url [entry]
+  (let [raw (or (when (redirected? entry) (:redirect-url entry))
+                (:url entry)
+                "")]
+    (if (and (= "local" (entry-kind entry))
+             (string/starts-with? (str raw) "/"))
+      (str (or (local-jvm-base) "http://localhost") raw)
+      (str raw))))
+
+(defn- entry->curl [entry]
+  (let [method (string/upper-case (str (or (:method entry) "GET")))
+        url (curl-url entry)
+        headers (or (:request-headers entry) {})
+        header-args (map (fn [[k v]]
+                           (str "-H " (shell-quote (str k ": " v))))
+                         (sort-by (comp string/lower-case str first) headers))]
+    (string/join " \\\n  "
+                 (into [(str "curl --location --request " method)
+                        (shell-quote url)]
+                       header-args))))
+
+(defn- copy-text! [text]
+  (if (and (exists? js/navigator)
+           (.-clipboard js/navigator)
+           (.-writeText (.-clipboard js/navigator)))
+    (.writeText (.-clipboard js/navigator) text)
+    (let [el (.createElement js/document "textarea")]
+      (set! (.-value el) text)
+      (.appendChild (.-body js/document) el)
+      (.select el)
+      (.execCommand js/document "copy")
+      (.removeChild (.-body js/document) el))))
+
+(defn- copy-curl! [entry]
+  (let [id (:id entry)]
+    (copy-text! (entry->curl entry))
+    (reset! curl-copied* id)
+    (js/setTimeout #(when (= id @curl-copied*) (reset! curl-copied* nil)) 1500)))
+
+(defn- redact-request-headers-for-display [headers]
+  (into (sorted-map)
+        (map (fn [[k v]]
+               (if (re-find #"(?i)^authorization$" (str k))
+                 [k (cond
+                      (re-find #"(?i)^token(\s|$)" (str v)) "token ***"
+                      (re-find #"(?i)^basic(\s|$)" (str v)) "Basic ***"
+                      :else "***")]
+                 [k v]))
+             headers)))
+
 (defn- perf-request-headers-view [request-headers]
   (when (seq request-headers)
     [:div {:style {:margin-bottom "0.75em"}}
      [:h5 {:style {:margin-top 0}} (i18n/t :debug/perf-request-headers)]
-     [headers-table request-headers]]))
+     [headers-table (redact-request-headers-for-display request-headers)]]))
 
 (defn- perf-headers-view [headers]
   (when (seq headers)
@@ -371,11 +430,24 @@
         " → "
         [:code (:redirect-url entry)]])]))
 
+(defn- copy-curl-button [entry]
+  [:button.btn.btn-default.btn-sm
+   {:type "button"
+    :style {:margin-bottom "0.75em"}
+    :title (i18n/t :debug/perf-copy-curl-help)
+    :on-click (fn [e]
+                (.stopPropagation e)
+                (copy-curl! entry))}
+   (if (= (:id entry) @curl-copied*)
+     (i18n/t :debug/perf-curl-copied)
+     (i18n/t :debug/perf-copy-curl))])
+
 (defn- perf-entry-details [entry]
   (let [req-headers (:request-headers entry)
         resp-headers (response-headers-for-display entry)
         body (:body-preview entry)]
     [:div
+     [copy-curl-button entry]
      (when (:cloudflare-challenge entry)
        [:div.alert.alert-warning {:style {:margin-bottom "0.75em"}}
         (i18n/t :debug/perf-cloudflare-challenge)])

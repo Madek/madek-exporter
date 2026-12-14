@@ -127,14 +127,40 @@
                         (select-keys data [:redirect-url :redirect-from
                                            :redirected :cloudflare :type])))))
 
+(defn- request-authorization [req]
+  (or (header-value (:headers req) "authorization")
+      (header-value (:headers req) "Authorization")))
+
+(defn- basic-auth-header-value [basic-auth]
+  (when (and (vector? basic-auth) (= 2 (count basic-auth)))
+    (let [[user pass] basic-auth
+          raw (str user ":" pass)
+          encoded (.encodeToString (java.util.Base64/getEncoder)
+                                   (.getBytes raw "UTF-8"))]
+      (str "Basic " encoded))))
+
+(defn- request-authorization-value [req]
+  (or (some-> (request-authorization req) str not-empty)
+      (basic-auth-header-value (:basic-auth req))))
+
 (defn- request-header-details
-  "Safe request headers for the Performance tab (User-Agent only)."
+  "Request headers for the Performance tab and copy-as-curl (UA, Authorization,
+  Accept). Authorization is shown redacted in the UI; curl uses the full value."
   [req]
-  (when-let [ua (some-> (or (header-value (:headers req) "user-agent")
-                            (header-value (:headers req) "User-Agent"))
-                        str
-                        not-empty)]
-    {:request-headers {"user-agent" (truncate-str ua header-value-limit)}}))
+  (let [headers (:headers req)
+        ua (some-> (or (header-value headers "user-agent")
+                       (header-value headers "User-Agent"))
+                   str not-empty)
+        auth (request-authorization-value req)
+        accept (some-> (or (header-value headers "accept")
+                           (header-value headers "Accept"))
+                       str not-empty)
+        captured (cond-> (sorted-map)
+                   ua (assoc "user-agent" (truncate-str ua header-value-limit))
+                   auth (assoc "authorization" (truncate-str auth header-value-limit))
+                   accept (assoc "accept" (truncate-str accept header-value-limit)))]
+    (when (seq captured)
+      {:request-headers captured})))
 
 (defn- record!
   ([kind method url status start-ns]
@@ -170,12 +196,8 @@
       (some-> e ex-data :object :status)
       "ERR"))
 
-(defn- request-authorization [req]
-  (or (header-value (:headers req) "authorization")
-      (header-value (:headers req) "Authorization")))
-
 (defn auth-kind
-  "Classify outbound/inbound Authorization without storing the secret:
+  "Classify outbound/inbound Authorization:
   \"none\" | \"token\" | \"basic\" | \"other\"."
   [req]
   (cond
@@ -195,7 +217,7 @@
 
 (defn wrap-perf
   "clj-http middleware: record method, url, status, duration, auth kind,
-  User-Agent, redirect URL (when followed), and response headers / body preview."
+  request headers (for curl), redirect URL, and response headers / body preview."
   [client]
   (fn
     ([req]

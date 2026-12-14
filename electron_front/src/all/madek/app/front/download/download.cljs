@@ -84,16 +84,11 @@
   (last (current-downloading-items)))
 
 (defn sorted-items []
-  (let [rank (fn [item]
-               (cond
-                 (= "downloading" (:state item)) 0
-                 (= "passed" (:state item)) 2
-                 :else 1))]
-    (->> (items-seq)
-         (sort-by (fn [item]
-                    [(rank item)
-                     (or (:download_started-at item) "")
-                     (or (:id item) "")])))))
+  (->> (items-seq)
+       (sort-by (fn [item]
+                  [(or (:created_at item) "")
+                   (or (:type item) "")
+                   (or (:id item) "")]))))
 
 (defn truncate-id [id]
   (let [s (str id)]

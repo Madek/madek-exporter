@@ -7,14 +7,13 @@
    [logbug.catcher :as catcher]
    [madek.exporter.api :as api]
    [madek.exporter.api-v2 :as api-v2]
-   [madek.exporter.connection :as connection]
    [madek.exporter.export.files :as export-files]
    [madek.exporter.http-redirects :as http-redirects]
    [madek.exporter.perf-log :as perf-log]
    [madek.exporter.state :as state]
    [madek.exporter.utils :refer [presence]]
    [ring.util.response :refer [response]]
-   [taoensso.timbre :refer [info warn]])
+   [taoensso.timbre :refer [info]])
   (:import
    [java.util.concurrent ExecutionException ExecutorService Future Executors]))
 
@@ -179,23 +178,10 @@
        (get-in request [:query-params :api-mode])
        (api/current-mode))))
 
-(defn- via-api-with-v2-fallback
-  "Prefer JSON-ROA `/api`. If Cloudflare blocks the canonical host after the
-  alias 307, fall back to `/api-v2` on the configured alias."
-  [gen id entity-type title]
-  (try
-    (via-api gen id entity-type title)
-    (catch Exception e
-      (if (cloudflare-or-html-parse-error? e)
-        (do (warn e "prefix-options /api failed; falling back to /api-v2")
-            (connection/note-roa-cloudflare-blocked!)
-            (via-api-v2 gen id entity-type title))
-        (throw e)))))
-
 (defn handler
   "All text meta-keys from the Madek catalog, joined with the step-1 entity's
-  values. API selection: api → `/api` (CF → `/api-v2` fallback),
-  api-v2 → `/api-v2`, both → `/api` with the same fallback."
+  values. API selection follows the request/connection mode (no cross-API
+  fallback): api|/both → `/api`, api-v2 → `/api-v2`."
   [request]
   (catcher/snatch
    {:return-fn (fn [e]
@@ -219,4 +205,4 @@
                                  :api-entry (state/connection-entry-point)})
          (case mode
            :api-v2 (via-api-v2 gen id entity-type title)
-           (via-api-with-v2-fallback gen id entity-type title)))))))
+           (via-api gen id entity-type title)))))))
