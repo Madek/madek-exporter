@@ -5,6 +5,7 @@
 
    [clj-logging-config.log4j :as logging-config]
    [clojure.data.json :as json]
+   [clojure.string :as string]
    [clojure.tools.logging :as logging]
    [compojure.core :refer [ANY GET PATCH POST DELETE defroutes]]
    [compojure.route :refer [not-found resources]]
@@ -38,6 +39,76 @@
   "Perf debug HTTP routes are opt-in (Electron :dev sets MADEK_EXPORTER_DEBUG=1)."
   []
   (= "1" (str (or (env :madek-exporter-debug) ""))))
+
+(defn- connection-hosts
+  "Hosts allowed for debug refetch (configured URL + optional suggested alias)."
+  []
+  (->> [(some-> @state/db :connection :url)
+        (some-> @state/db :connection :suggested-url)]
+       (keep presence)
+       (keep (fn [u]
+               (try (.getHost (java.net.URI. (str u)))
+                    (catch Exception _ nil))))
+       set))
+
+(defn- allowed-refetch-url?
+  "Only GETs to the connected Madek origin (or known alias host)."
+  [url]
+  (boolean
+   (try
+     (let [uri (java.net.URI. (str url))
+           scheme (.getScheme uri)
+           host (.getHost uri)
+           path (or (.getPath uri) "")]
+       (and (#{"http" "https"} scheme)
+            host
+            (re-find #"^/(api|api-v2)(/|$)" path)
+            (some #(http-redirects/hosts-equivalent? host %)
+                  (connection-hosts))))
+     (catch Exception _ false))))
+
+(defn- debug-refetch
+  "POST /debug/performance/refetch — re-run a Madek GET with current credentials.
+  Result is recorded in the performance log like a normal export request."
+  [request]
+  (if-not (debug-endpoints-enabled?)
+    {:status 404 :body "Not Found"}
+    (let [body (or (:body request) {})
+          url (some-> (:url body) str presence)
+          method (string/upper-case (str (or (:method body) "GET")))]
+      (cond
+        (not (get-in @state/db [:connection :authenticated?]))
+        {:status 401 :body {:error "Not connected to Madek."}}
+
+        (not= "GET" method)
+        {:status 400 :body {:error "Only GET refetch is supported."}}
+
+        (not url)
+        {:status 400 :body {:error "Missing url."}}
+
+        (not (allowed-refetch-url? url))
+        {:status 403
+         :body {:error "URL must be on the connected Madek /api or /api-v2 host."}}
+
+        :else
+        (try
+          (let [opts (-> (state/connection-http-options)
+                         (update :headers merge {"accept" "application/json"})
+                         (merge {:as :text
+                                 :throw-exceptions false
+                                 :coerce :false}))
+                resp (request-log/http-get url opts)
+                status (:status resp)]
+            (response {:ok true
+                       :url url
+                       :status status
+                       :ok-status? (and (integer? status)
+                                        (>= status 200)
+                                        (< status 300))}))
+          (catch Exception e
+            (logging/warn e "debug refetch failed")
+            {:status 502
+             :body {:error (or (ex-message e) "Refetch failed.")}}))))))
 
 ;### download entity ##########################################################
 
@@ -435,6 +506,8 @@
        (if (debug-endpoints-enabled?)
          (response {:entries (perf-log/entries)})
          {:status 404 :body "Not Found"}))
+
+  (POST "/debug/performance/refetch" _ #'debug-refetch)
 
   (DELETE "/debug/performance" _
           (if (debug-endpoints-enabled?)

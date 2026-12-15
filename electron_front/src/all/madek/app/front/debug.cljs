@@ -122,6 +122,10 @@
 
 (defonce failed-expanded* (reagent/atom #{}))
 
+(defonce refetching-urls* (reagent/atom #{}))
+
+(defonce refetch-message* (reagent/atom nil))
+
 (defn- perf-url []
   (str "http://localhost:"
        (-> @state/electron-main-db :jvm-process :port)
@@ -138,6 +142,43 @@
       (reset! perf-entries* [])
       (reset! perf-expanded* #{})
       (reset! failed-expanded* #{})))
+
+(defn- refetch-url!
+  "Re-run a Madek GET via the JVM (current credentials). Result lands in the
+  performance log; then refresh the list."
+  [url]
+  (let [url (str url)]
+    (when (and (not (string/blank? url))
+               (not (contains? @refetching-urls* url)))
+      (swap! refetching-urls* conj url)
+      (reset! refetch-message* nil)
+      (go (try
+            (let [resp (<! (http/post (str (perf-url) "/refetch")
+                                      {:json-params {:url url :method "GET"}
+                                       :headers {"accept" "application/json"
+                                                 "content-type" "application/json"}}))
+                  body (:body resp)
+                  status (or (:status body) (:status resp))]
+              (if (or (:success resp) (:ok body))
+                (reset! refetch-message*
+                        (i18n/t :debug/failed-refetch-done
+                                {:status (str (or (:status body) "?"))
+                                 :api (name (or (api-tag url) :other))}))
+                (reset! refetch-message*
+                        (i18n/t :debug/failed-refetch-error
+                                {:error (or (:error body)
+                                            (str "HTTP " status))})))
+              (<! (fetch-perf!)))
+            (finally
+              (swap! refetching-urls* disj url)))))))
+
+(defn- refetch-both!
+  [entry equivalent]
+  (when-let [u1 (some-> entry :url str not-empty)]
+    (refetch-url! u1))
+  (when-let [u2 (some-> equivalent :url str not-empty)]
+    (when (not= u2 (some-> entry :url str))
+      (refetch-url! u2))))
 
 (defn- format-time [at]
   (.format (js/moment at) "HH:mm:ss.SSS"))
@@ -164,6 +205,9 @@
 (defn- failed-status? [status]
   (or (= "ERR" (str status))
       (and (number? status) (>= status 400))))
+
+(defn- success-2xx? [status]
+  (and (number? status) (<= 200 status 299)))
 
 (defn- failed-entry? [entry]
   (failed-status? (:status entry)))
@@ -201,9 +245,85 @@
       (string/replace #"/api" "/{api}")
       strip-trailing-slash))
 
+(defn- strip-api-prefix
+  "Drop leading /api-v2 or /api from a path."
+  [path]
+  (-> (str path)
+      (string/replace #"^/api-v2" "")
+      (string/replace #"^/api" "")))
+
+(defn- api-prefix [tag]
+  (case tag :api-v2 "/api-v2" "/api"))
+
+(defn- export-path-equivalents
+  "Known exporter path pairs that are not literal /api ↔ /api-v2 twins.
+  Returns distinct resource paths (no API prefix, trailing slash stripped)."
+  [resource-path]
+  (let [p (strip-trailing-slash (str resource-path))
+        add (fn [s from to]
+              (when (string/ends-with? s from)
+                (str (subs s 0 (- (count s) (count from))) to)))]
+    (->> [p
+          (add p "/meta-data-related" "/meta-data")
+          (add p "/meta-data" "/meta-data-related")
+          (add p "/media-files" "/media-file")
+          (add p "/media-file" "/media-files")]
+         (remove nil?)
+         distinct
+         vec)))
+
+(defn- counterpart-neutral-paths
+  "api-neutral paths to try when pairing a failed Madek URL."
+  [url]
+  (->> (export-path-equivalents (strip-api-prefix (strip-query (url-path-and-query url))))
+       (map #(str "/{api}" %))
+       (map strip-trailing-slash)
+       distinct
+       vec))
+
+(defn- rewrite-counterpart-url
+  "Rebuild the URL on the opposite API, applying export path mappings.
+  Prefer the functional twin (meta-data-related ↔ meta-data, media-files ↔ media-file)."
+  [url to-tag]
+  (let [from-tag (api-tag url)
+        full (str url)
+        origin (or (second (re-find #"^(https?://[^/?#]+)" full)) "")
+        resource (-> full
+                     url-path-and-query
+                     strip-query
+                     strip-api-prefix
+                     strip-trailing-slash)
+        mapped (cond
+                 (and (= from-tag :api-v2) (= to-tag :api)
+                      (string/ends-with? resource "/meta-data-related"))
+                 (string/replace resource #"/meta-data-related$" "/meta-data")
+
+                 (and (= from-tag :api) (= to-tag :api-v2)
+                      (string/ends-with? resource "/meta-data")
+                      (not (string/ends-with? resource "/meta-data-related")))
+                 (str resource "-related")
+
+                 (and (= from-tag :api-v2) (= to-tag :api)
+                      (string/ends-with? resource "/media-files"))
+                 (string/replace resource #"/media-files$" "/media-file")
+
+                 (and (= from-tag :api) (= to-tag :api-v2)
+                      (string/ends-with? resource "/media-file"))
+                 (str resource "s")
+
+                 :else resource)
+        resource* (if (string/starts-with? (str mapped) "/")
+                    mapped
+                    (str "/" mapped))]
+    (str origin (api-prefix to-tag) resource* "/")))
+
 (defn- match-key [entry]
   [(string/upper-case (str (or (:method entry) "GET")))
    (api-neutral-path (:url entry))])
+
+(defn- match-key-for [method neutral-path]
+  [(string/upper-case (str (or method "GET")))
+   (strip-trailing-slash (str neutral-path))])
 
 (defn- route-pattern
   "Stable route label for filters (UUIDs → {id}, no query)."
@@ -219,19 +339,43 @@
 (defn- opposite-api-tag [tag]
   (case tag :api :api-v2 :api-v2 :api nil))
 
-(defn- find-equivalent
-  "Best captured /api ↔ /api-v2 counterpart (same method + api-neutral path).
-  Never pairs two /api (or two /api-v2) retries — that is not a Gegenstück."
+(defn- find-captured-equivalent
+  "Best captured /api ↔ /api-v2 counterpart: same method, opposite API, and
+  either the same path or a known export equivalent (e.g. meta-data-related ↔
+  meta-data). Never pairs two /api (or two /api-v2) retries."
   [entry by-key]
-  (let [key (match-key entry)
+  (let [method (or (:method entry) "GET")
         tag (api-tag (:url entry))
-        want (opposite-api-tag tag)
-        candidates (or (get by-key key) [])]
+        want (opposite-api-tag tag)]
     (when want
-      (->> candidates
+      (->> (counterpart-neutral-paths (:url entry))
+           (mapcat (fn [neutral]
+                     (or (get by-key (match-key-for method neutral)) [])))
            (filter #(and (not= (:id %) (:id entry))
                          (= want (api-tag (:url %)))))
            last))))
+
+(defn- synthetic-equivalent
+  "Reconstructed counterpart URL when nothing was logged this session.
+  Keeps request headers so 'Copy as curl' still works."
+  [entry]
+  (when-let [want (opposite-api-tag (api-tag (:url entry)))]
+    {:id (str "synthetic-" (:id entry))
+     :synthetic true
+     :kind "madek"
+     :method (or (:method entry) "GET")
+     :url (rewrite-counterpart-url (:url entry) want)
+     :request-headers (:request-headers entry)
+     :status nil
+     :ms nil
+     :headers nil
+     :body-preview nil}))
+
+(defn- find-equivalent
+  "Captured Gegenstück if present; otherwise a synthetic reconstructed URL."
+  [entry by-key]
+  (or (find-captured-equivalent entry by-key)
+      (synthetic-equivalent entry)))
 
 (defn- entries-by-match-key [entries]
   (group-by match-key entries))
@@ -274,8 +418,11 @@
     :else (str v)))
 
 (defn- matches-status-filter? [status entry]
-  (or (= :all status)
-      (= (filter-value-str status) (status-key (:status entry)))))
+  (let [s (filter-value-str status)]
+    (cond
+      (= :all status) true
+      (= "not-2xx" s) (not (success-2xx? (:status entry)))
+      :else (= s (status-key (:status entry))))))
 
 (defn- matches-route-filter? [route entry]
   (or (= :all route)
@@ -442,12 +589,36 @@
      (i18n/t :debug/perf-curl-copied)
      (i18n/t :debug/perf-copy-curl))])
 
+(defn- refetch-button [entry]
+  (let [url (str (:url entry))
+        busy? (contains? @refetching-urls* url)
+        tag (api-tag url)
+        label (case tag
+                :api (i18n/t :debug/failed-refetch-api)
+                :api-v2 (i18n/t :debug/failed-refetch-api-v2)
+                (i18n/t :debug/failed-refetch))]
+    [:button.btn.btn-primary.btn-sm
+     {:type "button"
+      :style {:margin-bottom "0.75em" :margin-left "0.5em"}
+      :disabled (or busy? (string/blank? url))
+      :title (i18n/t :debug/failed-refetch-help)
+      :on-click (fn [e]
+                  (.stopPropagation e)
+                  (refetch-url! url))}
+     (if busy?
+       (i18n/t :debug/failed-refetching)
+       label)]))
+
 (defn- perf-entry-details [entry]
   (let [req-headers (:request-headers entry)
         resp-headers (response-headers-for-display entry)
         body (:body-preview entry)]
     [:div
-     [copy-curl-button entry]
+     [:div {:style {:display "flex" :flex-wrap "wrap" :align-items "center"}}
+      [copy-curl-button entry]
+      (when (and (= "madek" (entry-kind entry))
+                 (api-tag (:url entry)))
+        [refetch-button entry])]
      (when (:cloudflare-challenge entry)
        [:div.alert.alert-warning {:style {:margin-bottom "0.75em"}}
         (i18n/t :debug/perf-cloudflare-challenge)])
@@ -468,16 +639,32 @@
                  :padding "0.75em"
                  :background "#fff"}}
    [:h5 {:style {:margin-top 0}} title]
-   (if entry
+   (cond
+     (nil? entry)
+     [:p.text-muted {:style {:margin 0}}
+      (i18n/t :debug/failed-no-equivalent)]
+
+     (:synthetic entry)
+     [:div
+      [:div.alert.alert-info {:style {:margin-bottom "0.75em"}}
+       (i18n/t :debug/failed-synthetic-note)]
+      [:p {:style {:margin-bottom "0.5em"}}
+       [:code (str (:method entry) " " (i18n/t :debug/failed-synthetic-status))]]
+      [:p {:style {:word-break "break-all" :margin-bottom "0.75em"}}
+       [:code (:url entry)]]
+      [:div {:style {:display "flex" :flex-wrap "wrap" :align-items "center"}}
+       [copy-curl-button entry]
+       [refetch-button entry]]
+      [perf-request-headers-view (:request-headers entry)]]
+
+     :else
      [:div
       [:p {:style {:margin-bottom "0.5em"}}
        [:code (str (:method entry) " " (:status entry))]
        " · " [:span.text-muted (str (:ms entry) " ms")]]
       [:p {:style {:word-break "break-all" :margin-bottom "0.75em"}}
        [:code (:url entry)]]
-      [perf-entry-details entry]]
-     [:p.text-muted {:style {:margin 0}}
-      (i18n/t :debug/failed-no-equivalent)])])
+      [perf-entry-details entry]])])
 
 (defn- perf-detail-row [entry]
   [:tr.perf-detail
@@ -555,7 +742,8 @@
         ["other" (i18n/t :debug/perf-api-other)]]]
       " "
       [select-filter perf-status*
-       (into [["all" (i18n/t :debug/perf-status-all)]]
+       (into [["all" (i18n/t :debug/perf-status-all)]
+              ["not-2xx" (i18n/t :debug/perf-status-not-2xx)]]
              (map (fn [s] [s s]) statuses))]
       " "
       [select-filter perf-route*
@@ -621,7 +809,8 @@
   (let [id (:id entry)
         expanded? (contains? @failed-expanded* id)
         tag (api-tag (:url entry))
-        want (opposite-api-tag tag)]
+        want (opposite-api-tag tag)
+        equiv-tag (or (when equivalent (api-tag (:url equivalent))) want)]
     [:div {:style {:margin-bottom "0.75em"
                    :border "1px solid #eee"
                    :border-radius "2px"}}
@@ -642,34 +831,55 @@
           [:span.label.label-default {:style {:margin-left "0.5em"}}
            (name tag)])
         (when equivalent
-          [:span.label.label-info {:style {:margin-left "0.4em"}}
-           (i18n/t :debug/failed-has-equivalent
-                   {:api (name (or (api-tag (:url equivalent)) :other))
-                    :status (str (:status equivalent))})])]
+          (if (:synthetic equivalent)
+            [:span.label.label-warning {:style {:margin-left "0.4em"}}
+             (i18n/t :debug/failed-has-synthetic
+                     {:api (name (or equiv-tag :other))})]
+            [:span.label.label-info {:style {:margin-left "0.4em"}}
+             (i18n/t :debug/failed-has-equivalent
+                     {:api (name (or equiv-tag :other))
+                      :status (str (:status equivalent))})]))]
        [:div.text-muted {:style {:word-break "break-all"}}
         (:url entry)]]]
      (when expanded?
-       [:div {:style {:display "flex"
-                      :gap "0.75em"
-                      :flex-wrap "wrap"
-                      :padding "0.75em"
-                      :background "#f9f9f9"}}
-        [response-panel (failed-side-label entry) entry]
-        [response-panel (failed-equiv-label equivalent want) equivalent]])]))
+       [:div {:style {:padding "0.75em" :background "#f9f9f9"}}
+        [:div {:style {:margin-bottom "0.75em"}}
+         [:button.btn.btn-primary.btn-sm
+          {:type "button"
+           :disabled (or (contains? @refetching-urls* (str (:url entry)))
+                         (contains? @refetching-urls* (str (:url equivalent))))
+           :title (i18n/t :debug/failed-refetch-both-help)
+           :on-click (fn [e]
+                       (.stopPropagation e)
+                       (refetch-both! entry equivalent))}
+          (i18n/t :debug/failed-refetch-both)]]
+        [:div {:style {:display "flex"
+                       :gap "0.75em"
+                       :flex-wrap "wrap"}}
+         [response-panel (failed-side-label entry) entry]
+         [response-panel
+          (if (:synthetic equivalent)
+            (i18n/t :debug/failed-side-synthetic
+                    {:api (name (or equiv-tag :other))})
+            (failed-equiv-label equivalent want))
+          equivalent]]])]))
 
 (defn- failed-controls []
-  [:div.form-inline {:style {:margin-bottom "1em"}}
-   [:label.checkbox-inline
-    [:input {:type :checkbox
-             :checked @perf-auto-refresh*
-             :on-change #(swap! perf-auto-refresh* not)}]
-    " " (i18n/t :debug/perf-auto-refresh)]
-   " "
-   [:button.btn.btn-default.btn-sm {:on-click fetch-perf!}
-    (i18n/t :debug/perf-refresh)]
-   " "
-   [:button.btn.btn-default.btn-sm {:on-click clear-perf!}
-    (i18n/t :debug/clear-logs)]])
+  [:div {:style {:margin-bottom "1em"}}
+   [:div.form-inline
+    [:label.checkbox-inline
+     [:input {:type :checkbox
+              :checked @perf-auto-refresh*
+              :on-change #(swap! perf-auto-refresh* not)}]
+     " " (i18n/t :debug/perf-auto-refresh)]
+    " "
+    [:button.btn.btn-default.btn-sm {:on-click fetch-perf!}
+     (i18n/t :debug/perf-refresh)]
+    " "
+    [:button.btn.btn-default.btn-sm {:on-click clear-perf!}
+     (i18n/t :debug/clear-logs)]]
+   (when-let [msg @refetch-message*]
+     [:p.text-muted {:style {:margin "0.5em 0 0"}} msg])])
 
 (defn- failed-render []
   (let [pairs (failed-pairs)]
