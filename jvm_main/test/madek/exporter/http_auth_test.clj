@@ -1,6 +1,7 @@
 (ns madek.exporter.http-auth-test
   (:require
    [clj-http.client]
+   [clojure.string :as string]
    [clojure.test :refer [deftest is testing]]
    [madek.exporter.http-redirects :as http-redirects]
    [madek.exporter.perf-log :as perf-log]
@@ -155,6 +156,25 @@
   (is (= "basic" (perf-log/auth-kind {:headers {"Authorization" "Basic x="}})))
   (is (= "basic" (perf-log/auth-kind {:basic-auth ["u" "p"]})))
   (is (= "other" (perf-log/auth-kind {:headers {"authorization" "Bearer x"}}))))
+
+(deftest perf-log-body-preview-json-and-unread-stream
+  (perf-log/clear!)
+  (let [raw (.getBytes "{\"secret\":true}" "UTF-8")
+        in (java.io.ByteArrayInputStream. raw)
+        client (fn [req]
+                 (if (string/includes? (str (:url req)) "data-stream")
+                   {:status 200 :headers {"content-type" "application/octet-stream"} :body in}
+                   {:status 200
+                    :headers {"content-type" "application/json"}
+                    :body {:id "file-1" :media_entry_id "entry-1"}}))
+        wrapped (perf-log/wrap-perf client)]
+    (wrapped {:url "https://example.test/api/media-files/file-1" :method :get})
+    (wrapped {:url "https://example.test/api/media-files/file-1/data-stream" :method :get})
+    (let [[json-entry stream-entry] (perf-log/entries)]
+      (is (re-find #"media_entry_id" (:body-preview json-entry)))
+      (is (re-find #"entry-1" (:body-preview json-entry)))
+      (is (nil? (:body-preview stream-entry)))
+      (is (= (alength raw) (.available in))))))
 
 (deftest perf-log-records-authorization-for-curl
   (perf-log/clear!)

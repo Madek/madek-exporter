@@ -5,6 +5,7 @@
     [madek.app.front.utils.form :as form-utils]
     [madek.app.front.i18n :as i18n]
     [madek.app.front.download.download :refer [entity-export-line-component]]
+    [madek.app.front.download.session :as session]
     [madek.app.front.request :as request]
 
     [reagent.core :as reagent]
@@ -136,6 +137,7 @@
                                    (i18n/t :download/resolve-url-failed))))))))))))
 
 (defn- on-url-change [v]
+  (session/on-url-edited! v)
   (let [dissected (dissect-url v)]
     (cond
       (and dissected
@@ -164,6 +166,11 @@
     (on-url-change url)))
 
 (defn submit []
+  (session/note-submitted-urls!
+    [(:url @data*)
+     (:speaking-url @data*)
+     (:url @form-data*)
+     (:speaking-url @form-data*)])
   (let [req {:method :post
              :json-params @data*
              :path "/download/step1"}]

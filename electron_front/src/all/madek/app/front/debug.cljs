@@ -122,9 +122,14 @@
 
 (defonce failed-expanded* (reagent/atom #{}))
 
+(defonce files-failed-only* (reagent/atom false))
+
 (defonce refetching-urls* (reagent/atom #{}))
 
 (defonce refetch-message* (reagent/atom nil))
+
+;; Epoch millis. Entries recorded earlier are hidden after a new export URL.
+(defonce perf-since* (reagent/atom nil))
 
 (defn- perf-url []
   (str "http://localhost:"
@@ -138,10 +143,21 @@
           (reset! perf-entries* (vec (-> resp :body :entries)))))))
 
 (defn- clear-perf! []
+  (reset! perf-since* nil)
   (go (<! (http/delete (perf-url)))
       (reset! perf-entries* [])
       (reset! perf-expanded* #{})
       (reset! failed-expanded* #{})))
+
+(defn- current-perf-entries []
+  (let [entries @perf-entries*
+        since @perf-since*]
+    (if (number? since)
+      (vec (filter (fn [entry]
+                     (let [t (js/Date.parse (str (:at entry)))]
+                       (and (not (js/isNaN t)) (>= t since))))
+                   entries))
+      entries)))
 
 (defn- refetch-url!
   "Re-run a Madek GET via the JVM (current credentials). Result lands in the
@@ -434,7 +450,7 @@
         status @perf-status*
         route @perf-route*
         term (string/lower-case (string/trim @perf-filter*))]
-    (cond->> @perf-entries*
+    (cond->> (current-perf-entries)
       (not= :all kind) (filter #(= (name kind) (entry-kind %)))
       (not= :all api) (filter #(matches-api-filter? api %))
       (not= :all status) (filter #(matches-status-filter? status %))
@@ -445,7 +461,7 @@
       true (take MAX-ROWS))))
 
 (defn- failed-pairs []
-  (let [entries @perf-entries*
+  (let [entries (current-perf-entries)
         madek (filter madek-entry? entries)
         by-key (entries-by-match-key madek)
         failed (->> madek (filter failed-entry?) reverse vec)]
@@ -486,6 +502,30 @@
     redirect-url (assoc "redirect-url" redirect-url)))
 
 (defonce curl-copied* (reagent/atom nil))
+
+(defn reset-debug-views!
+  "Hide performance, failed-request, and file rows from before this moment
+  and collapse their filters. The server log is cleared when step 1 submits
+  a different entity, so a late clear cannot drop the new entity's requests."
+  []
+  (reset! perf-since* (js/Date.now))
+  (reset! perf-kind* :all)
+  (reset! perf-api* :all)
+  (reset! perf-status* :all)
+  (reset! perf-route* :all)
+  (reset! perf-filter* "")
+  (reset! perf-sort-by-duration* false)
+  (reset! perf-expanded* #{})
+  (reset! failed-expanded* #{})
+  (reset! files-failed-only* false)
+  (reset! refetching-urls* #{})
+  (reset! refetch-message* nil)
+  (reset! curl-copied* nil))
+
+(defn restore-debug-views!
+  "Show the full performance log again (same URL as the last export)."
+  []
+  (reset! perf-since* nil))
 
 (defn- shell-quote [s]
   (str "'" (string/replace (str s) "'" "'\\''") "'"))
@@ -769,7 +809,7 @@
        (i18n/t :debug/clear-logs)]]]))
 
 (defn- performance-render []
-  (let [all @perf-entries*
+  (let [all (current-perf-entries)
         entries (visible-entries)]
     [:div.content
      [perf-controls all]
@@ -792,6 +832,406 @@
           ^{:key (:id entry)} [perf-row entry])]
        [:div.alert.alert-info
         [:p (i18n/t :debug/perf-empty)]])]))
+
+(defn- classify-file-url
+  "File-chain step for a Madek URL, or nil when this request is not part of
+  creating an original or a preview."
+  [url]
+  (let [path (-> (url-path-and-query url) strip-query strip-trailing-slash)]
+    (cond
+      (re-find #"/previews/([0-9a-fA-F-]{36})/data-stream$" path)
+      {:kind :preview-stream
+       :preview-id (second (re-find #"/previews/([0-9a-fA-F-]{36})/data-stream$" path))}
+
+      (re-find #"/previews/([0-9a-fA-F-]{36})$" path)
+      {:kind :preview
+       :preview-id (second (re-find #"/previews/([0-9a-fA-F-]{36})$" path))}
+
+      (re-find #"/media-files/([0-9a-fA-F-]{36})/data-stream$" path)
+      {:kind :file-stream
+       :file-id (second (re-find #"/media-files/([0-9a-fA-F-]{36})/data-stream$" path))}
+
+      (re-find #"/media-entries/([0-9a-fA-F-]{36})/media-files$" path)
+      {:kind :file-list
+       :entry-id (second (re-find #"/media-entries/([0-9a-fA-F-]{36})/media-files$" path))}
+
+      (re-find #"/media-entries/([0-9a-fA-F-]{36})/media-file$" path)
+      {:kind :file-meta
+       :entry-id (second (re-find #"/media-entries/([0-9a-fA-F-]{36})/media-file$" path))}
+
+      (re-find #"/media-entries/([0-9a-fA-F-]{36})/previews$" path)
+      {:kind :preview-list
+       :entry-id (second (re-find #"/media-entries/([0-9a-fA-F-]{36})/previews$" path))}
+
+      (re-find #"/media-files/([0-9a-fA-F-]{36})$" path)
+      {:kind :file-meta
+       :file-id (second (re-find #"/media-files/([0-9a-fA-F-]{36})$" path))}
+
+      :else nil)))
+
+(defn- file-related-url? [url]
+  (some? (classify-file-url url)))
+
+(defn- json-body [entry]
+  (try
+    (let [s (some-> (:body-preview entry) str string/trim)]
+      (when (and (seq s)
+                 (or (string/starts-with? s "{")
+                     (string/starts-with? s "[")))
+        (js->clj (.parse js/JSON s) :keywordize-keys true)))
+    (catch :default _ nil)))
+
+(defn- id-str [v]
+  (when (and (some? v) (not (coll? v)))
+    (let [s (str v)]
+      (when (and (seq s) (not= "null" s)) s))))
+
+(defn- presence-title [item]
+  (let [t (:title item)]
+    (when (and (string? t) (not (string/blank? t))) t)))
+
+(defn- download-file-index
+  "Titles, media-file ids, and preview→file ids already stored on download items."
+  []
+  (reduce
+   (fn [acc [item-id item]]
+     (if (not= "MediaEntry" (str (:type item)))
+       acc
+       (let [entry-id (or (second (re-matches #"^(?:api-v2|api):(.+)$" (str item-id)))
+                          (id-str (:id item))
+                          (str item-id))
+             files (or (:media-files item) {})]
+         (-> acc
+             (update-in [:titles entry-id] #(or (presence-title item) %))
+             (update-in [:files entry-id] (fnil into #{}) (map str (keys files)))
+             (update :preview->file
+                     (fn [m]
+                       (merge m
+                              (into {}
+                                    (for [[fid file] files
+                                          [pid _] (or (:previews file) {})]
+                                      [(str pid) (str fid)])))))))))
+   {:titles {} :files {} :preview->file {}}
+   (or (get-in @state/jvm-main-db [:download :items]) {})))
+
+(defn- file-entry-links [madek downloads]
+  (reduce
+   (fn [m entry]
+     (let [c (classify-file-url (:url entry))
+           body (json-body entry)
+           file-id (or (:file-id c)
+                       (when (#{:file-meta :file-stream} (:kind c))
+                         (id-str (:id body))))
+           entry-id (or (:entry-id c) (id-str (:media_entry_id body)))
+           preview-file (id-str (:media_file_id body))]
+       (cond-> m
+         (and file-id entry-id) (assoc-in [:file->entry file-id] entry-id)
+         (and (:preview-id c) preview-file)
+         (assoc-in [:preview->file (:preview-id c)] preview-file))))
+   {:file->entry (into {} (for [[eid ids] (:files downloads)
+                                fid ids]
+                            [fid eid]))
+    :preview->file (or (:preview->file downloads) {})}
+   madek))
+
+(defn- entry-id-for [c entry links]
+  (let [body (json-body entry)
+        file-id (or (:file-id c)
+                    (when (#{:file-meta :file-stream} (:kind c))
+                      (id-str (:id body))))
+        via-preview (get-in links [:preview->file (:preview-id c)])]
+    (or (:entry-id c)
+        (id-str (:media_entry_id body))
+        (get-in links [:file->entry file-id])
+        (get-in links [:file->entry via-preview])
+        (when file-id (str "file:" file-id))
+        (when (:preview-id c) (str "preview:" (:preview-id c))))))
+
+(defn- slot-for [c]
+  (case (:kind c)
+    (:file-list :file-meta) [:meta]
+    :file-stream [:stream]
+    :preview-list [:preview-list]
+    :preview [:previews (:preview-id c) :meta]
+    :preview-stream [:previews (:preview-id c) :stream]
+    nil))
+
+(defn- url-origin [url]
+  (second (re-find #"^(https?://[^/?#]+)" (str url))))
+
+(defn- header-ci [headers name]
+  (some (fn [[k v]]
+          (when (= (string/lower-case (str k)) (string/lower-case (str name)))
+            v))
+        headers))
+
+(defn- text-body? [entry]
+  (let [ct (str (or (header-ci (:headers entry) "content-type") ""))]
+    (or (string/blank? ct)
+        (re-find #"(?i)json|text|xml|html|javascript" ct))))
+
+(defn- side-steps [side]
+  (remove nil?
+          (concat [(:meta side) (:stream side) (:preview-list side)]
+                  (mapcat (fn [[_ p]] [(:meta p) (:stream p)])
+                          (:previews side)))))
+
+(defn- side-status [side]
+  (let [real (remove :not-requested (side-steps side))]
+    (cond
+      (empty? real) :missing
+      (some #(failed-status? (:status %)) real) :failed
+      (every? #(success-2xx? (:status %)) real) :done
+      :else :missing)))
+
+(defn- step-origin [side fallback]
+  (or (when side
+        (some #(some-> % :url url-origin) (side-steps side)))
+      fallback))
+
+(defn- blank-step [tag url headers]
+  {:id (str "synthetic-" (name tag) "-" url)
+   :synthetic true
+   :not-requested true
+   :kind "madek"
+   :method "GET"
+   :url url
+   :request-headers headers
+   :status nil
+   :ms nil
+   :headers nil
+   :body-preview nil})
+
+(defn- chain-headers [group]
+  (some :request-headers
+        (concat (side-steps (get-in group [:apis :api]))
+                (side-steps (get-in group [:apis :api-v2])))))
+
+(defn- with-synthetics [group]
+  (let [file-id (or (first (:file-ids group))
+                    (some-> (get-in group [:apis :api :stream :url]) classify-file-url :file-id)
+                    (some-> (get-in group [:apis :api :meta :url]) classify-file-url :file-id)
+                    (some-> (get-in group [:apis :api-v2 :stream :url]) classify-file-url :file-id))
+        entry-id (:entry-id group)
+        real-entry? (boolean (and entry-id (re-find uuid-re (str entry-id))))
+        headers (chain-headers group)
+        origin-api (step-origin (get-in group [:apis :api])
+                                (step-origin (get-in group [:apis :api-v2]) nil))
+        origin-v2 (step-origin (get-in group [:apis :api-v2]) origin-api)]
+    (cond-> group
+      (and file-id origin-api (not (get-in group [:apis :api :meta])))
+      (assoc-in [:apis :api :meta]
+                (blank-step :api (str origin-api "/api/media-files/" file-id "/") headers))
+
+      (and file-id origin-api (not (get-in group [:apis :api :stream])))
+      (assoc-in [:apis :api :stream]
+                (blank-step :api (str origin-api "/api/media-files/" file-id "/data-stream") headers))
+
+      (and real-entry? origin-v2 (not (get-in group [:apis :api-v2 :meta])))
+      (assoc-in [:apis :api-v2 :meta]
+                (blank-step :api-v2
+                            (str origin-v2 "/api-v2/media-entries/" entry-id "/media-files/")
+                            headers))
+
+      (and file-id origin-v2 (not (get-in group [:apis :api-v2 :stream])))
+      (assoc-in [:apis :api-v2 :stream]
+                (blank-step :api-v2
+                            (str origin-v2 "/api-v2/media-files/" file-id "/data-stream/")
+                            headers)))))
+
+(defn- add-preview-synthetics [group]
+  (let [ids (set (concat (:preview-ids group)
+                         (keys (get-in group [:apis :api :previews] {}))
+                         (keys (get-in group [:apis :api-v2 :previews] {}))))
+        headers (chain-headers group)
+        origin-api (step-origin (get-in group [:apis :api])
+                                (step-origin (get-in group [:apis :api-v2]) nil))
+        origin-v2 (step-origin (get-in group [:apis :api-v2]) origin-api)]
+    (reduce
+     (fn [g pid]
+       (cond-> g
+         (and origin-api (not (get-in g [:apis :api :previews pid :meta])))
+         (assoc-in [:apis :api :previews pid :meta]
+                   (blank-step :api (str origin-api "/api/previews/" pid "/") headers))
+         (and origin-api (not (get-in g [:apis :api :previews pid :stream])))
+         (assoc-in [:apis :api :previews pid :stream]
+                   (blank-step :api (str origin-api "/api/previews/" pid "/data-stream") headers))
+         (and origin-v2 (not (get-in g [:apis :api-v2 :previews pid :meta])))
+         (assoc-in [:apis :api-v2 :previews pid :meta]
+                   (blank-step :api-v2 (str origin-v2 "/api-v2/previews/" pid) headers))
+         (and origin-v2 (not (get-in g [:apis :api-v2 :previews pid :stream])))
+         (assoc-in [:apis :api-v2 :previews pid :stream]
+                   (blank-step :api-v2
+                               (str origin-v2 "/api-v2/previews/" pid "/data-stream")
+                               headers))))
+     group
+     ids)))
+
+(defn- file-groups []
+  (let [madek (->> (current-perf-entries) (filter madek-entry?) vec)
+        downloads (download-file-index)
+        links (file-entry-links madek downloads)]
+    (->> madek
+         (reduce
+          (fn [acc entry]
+            (if-let [c (classify-file-url (:url entry))]
+              (let [eid (entry-id-for c entry links)
+                    tag (api-tag (:url entry))
+                    slot (slot-for c)]
+                (if (or (string/blank? (str eid)) (nil? tag) (nil? slot))
+                  acc
+                  (cond-> (-> acc
+                              (assoc-in [eid :entry-id] eid)
+                              (assoc-in [eid :title] (get-in downloads [:titles eid])))
+                    (:file-id c)
+                    (update-in [eid :file-ids] (fnil conj #{}) (:file-id c))
+                    (:preview-id c)
+                    (update-in [eid :preview-ids] (fnil conj #{}) (:preview-id c))
+                    true
+                    (assoc-in (into [eid :apis tag] slot) entry))))
+              acc))
+          {})
+         vals
+         (map with-synthetics)
+         (map add-preview-synthetics)
+         (sort-by (fn [g] [(or (:title g) "") (str (:entry-id g))]))
+         vec)))
+
+(defn- group-failed? [group]
+  (or (= :failed (side-status (get-in group [:apis :api])))
+      (= :failed (side-status (get-in group [:apis :api-v2])))))
+
+(defn- visible-file-groups []
+  (cond->> (file-groups)
+    @files-failed-only* (filter group-failed?)
+    true vec))
+
+(defn- refetch-chain! [group]
+  (doseq [url (->> (concat (side-steps (get-in group [:apis :api]))
+                           (side-steps (get-in group [:apis :api-v2])))
+                   (keep :url)
+                   distinct)]
+    (refetch-url! url)))
+
+(defn- files-status-label [status]
+  (case status
+    :done (i18n/t :debug/files-done)
+    :failed (i18n/t :debug/files-failed)
+    (i18n/t :debug/files-missing)))
+
+(defn- files-status-class [status]
+  (case status
+    :done "label-success"
+    :failed "label-danger"
+    "label-default"))
+
+(defn- file-step [label entry]
+  (let [id (or (:id entry) (str "missing-" label))
+        expanded? (and entry (contains? @failed-expanded* id))
+        binary? (and entry (not (:not-requested entry)) (not (text-body? entry)))]
+    [:div {:style {:margin-bottom "0.45em"}}
+     [:div {:style {:cursor (when entry "pointer")}
+            :on-click #(when (:id entry) (toggle-failed-expand! (:id entry)))}
+      [:strong label] " "
+      (cond
+        (or (nil? entry) (nil? (:url entry)))
+        [:span.text-muted (i18n/t :debug/files-missing)]
+
+        (:not-requested entry)
+        [:span.label.label-default (i18n/t :debug/files-not-requested)]
+
+        (failed-status? (:status entry))
+        [:span.label.label-danger (str (:method entry) " " (:status entry))]
+
+        (success-2xx? (:status entry))
+        [:span.label.label-success (str (:method entry) " " (:status entry))]
+
+        :else
+        [:span.label.label-default (str (:method entry) " " (:status entry))])
+      (when (:url entry)
+        [:div {:style {:word-break "break-all"}}
+         (if expanded? "▾ " "▸ ")
+         [:code (:url entry)]])]
+     (when expanded?
+       (if (:not-requested entry)
+         [:div {:style {:margin "0.35em 0 0.5em"}}
+          [:div {:style {:display "flex" :flex-wrap "wrap" :align-items "center"}}
+           [copy-curl-button entry]
+           [refetch-button entry]]
+          [perf-request-headers-view (:request-headers entry)]]
+         [:div {:style {:margin-top "0.35em"}}
+          (when binary?
+            [:p.text-muted (i18n/t :debug/files-binary)])
+          [perf-entry-details (if binary? (assoc entry :body-preview nil) entry)]]))]))
+
+(defn- file-api-column [tag side]
+  (let [status (side-status side)]
+    [:div {:style {:flex "1 1 18em"
+                   :min-width "16em"
+                   :border "1px solid #ddd"
+                   :padding "0.75em"
+                   :background "#fff"}}
+     [:h5 {:style {:margin-top 0}}
+      (if (= tag :api)
+        (i18n/t :debug/files-col-api)
+        (i18n/t :debug/files-col-api-v2))
+      " "
+      [:span.label {:class (files-status-class status)}
+       (files-status-label status)]]
+     [file-step (i18n/t :debug/files-step-meta) (:meta side)]
+     [file-step (i18n/t :debug/files-step-stream) (:stream side)]
+     (when (:preview-list side)
+       [file-step (i18n/t :debug/files-step-previews) (:preview-list side)])
+     (for [[pid preview] (sort-by first (or (:previews side) {}))]
+       ^{:key (str tag pid)}
+       [:div {:style {:margin-top "0.35em"}}
+        [:div.text-muted
+         (i18n/t :debug/files-preview) " "
+         [:code (str pid)]]
+        [file-step (i18n/t :debug/files-step-meta) (:meta preview)]
+        [file-step (i18n/t :debug/files-step-stream) (:stream preview)]])]))
+
+(defn- file-group [group]
+  (let [id (:entry-id group)
+        api-status (side-status (get-in group [:apis :api]))
+        v2-status (side-status (get-in group [:apis :api-v2]))
+        busy? (some #(contains? @refetching-urls* %)
+                    (keep :url (concat (side-steps (get-in group [:apis :api]))
+                                       (side-steps (get-in group [:apis :api-v2])))))]
+    [:div {:style {:margin-bottom "0.75em"
+                   :border "1px solid #eee"
+                   :border-radius "2px"
+                   :padding "0.75em"
+                   :background (if (group-failed? group) "#fdf7f7" "#fff")}}
+     [:div {:style {:display "flex"
+                    :justify-content "space-between"
+                    :gap "0.75em"
+                    :flex-wrap "wrap"
+                    :margin-bottom "0.6em"}}
+      [:div
+       [:strong (or (:title group) (i18n/t :debug/files-original))]
+       [:div [:code (str id)]]
+       [:span.label {:class (files-status-class api-status)
+                     :style {:margin-right "0.35em"}}
+        (str "api " (files-status-label api-status))]
+       [:span.label {:class (files-status-class v2-status)}
+        (str "api-v2 " (files-status-label v2-status))]]
+      [:button.btn.btn-primary.btn-sm
+       {:type "button"
+        :disabled busy?
+        :title (i18n/t :debug/files-refetch-chain-help)
+        :on-click #(refetch-chain! group)}
+       (if busy?
+         (i18n/t :debug/failed-refetching)
+         (i18n/t :debug/files-refetch-chain))]]
+     [:div {:style {:display "flex" :gap "0.75em" :flex-wrap "wrap"}}
+      [file-api-column :api (get-in group [:apis :api])]
+      [file-api-column :api-v2 (get-in group [:apis :api-v2])]]]))
+
+(defn- other-failed-pairs []
+  (filterv (fn [{:keys [entry]}]
+             (not (file-related-url? (:url entry))))
+           (failed-pairs)))
 
 (defn- failed-side-label [entry]
   (case (api-tag (:url entry))
@@ -882,10 +1322,27 @@
      [:p.text-muted {:style {:margin "0.5em 0 0"}} msg])])
 
 (defn- failed-render []
-  (let [pairs (failed-pairs)]
+  (let [groups (visible-file-groups)
+        pairs (other-failed-pairs)]
     [:div.content
      [failed-controls]
      [:p.text-muted (i18n/t :debug/failed-intro)]
+     [:div {:style {:margin "0.5em 0 1em"}}
+      [:label.checkbox-inline
+       [:input {:type :checkbox
+                :checked @files-failed-only*
+                :on-change #(swap! files-failed-only* not)}]
+       " " (i18n/t :debug/files-filter-failed)]]
+     [:h4 {:style {:margin-top 0}} (i18n/t :debug/files-title)]
+     [:p.text-muted (i18n/t :debug/files-intro)]
+     (if (seq groups)
+       [:div
+        [:p.text-muted (i18n/t :debug/files-summary {:count (count groups)})]
+        (for [group groups]
+          ^{:key (:entry-id group)} [file-group group])]
+       [:div.alert.alert-info
+        [:p (i18n/t :debug/files-empty)]])
+     [:h4 (i18n/t :debug/files-other-failed)]
      (if (seq pairs)
        [:div
         [:p.text-muted

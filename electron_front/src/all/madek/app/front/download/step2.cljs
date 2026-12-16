@@ -14,6 +14,7 @@
     [madek.app.front.state :as state]
     [madek.app.front.help :as help]
     [madek.app.front.download.download :refer [entity-export-line-component]]
+    [madek.app.front.download.session :as session]
     [madek.app.front.env]
     [accountant.core :as accountant]
     [inflections.core :as inflections]
@@ -548,6 +549,17 @@
   (when-not (contains? @form-data* :prefix_meta_key)
     (set-value :prefix_meta_key ""))
   (load-prefix-options))
+
+(defn- apply-view-reset! [drop-cache?]
+  (reset! prefix-dropdown-open* false)
+  (reset! prefix-options-filter* "")
+  (reset! prefix-help-expanded* false)
+  (reset! only-with-value* true)
+  (when drop-cache?
+    (abort-prefix-options-request! :idle)
+    (reset! prefix-options* {:status :idle})))
+
+(session/register-step2-reset! apply-view-reset!)
 
 (defn component []
   (reagent/create-class

@@ -33,7 +33,9 @@
    [taoensso.timbre :refer [info]]
    [ring.middleware.defaults :refer [site-defaults wrap-defaults]]
    [ring.middleware.json]
-   [ring.util.response :refer [response]]))
+   [ring.util.response :refer [response]])
+  (:import
+   [java.io InputStream]))
 
 (defn- debug-endpoints-enabled?
   "Perf debug HTTP routes are opt-in (Electron :dev sets MADEK_EXPORTER_DEBUG=1)."
@@ -67,9 +69,33 @@
                   (connection-hosts))))
      (catch Exception _ false))))
 
+(def ^:private refetch-stream-limit
+  "Bytes read from a data-stream refetch before the body is closed."
+  (* 64 1024))
+
+(defn- data-stream-url? [url]
+  (boolean (re-find #"/data-stream(?:/|$|\\?)" (str url))))
+
+(defn- consume-stream-prefix!
+  "Read at most `limit` bytes, then close. Never buffers a whole original."
+  [body limit]
+  (when (instance? InputStream body)
+    (try
+      (let [buf (byte-array 8192)]
+        (loop [left (long limit)]
+          (when (pos? left)
+            (let [n (.read ^InputStream body buf 0 (int (min 8192 left)))]
+              (when (pos? n)
+                (recur (- left n)))))))
+      (catch Exception _)
+      (finally
+        (try (.close ^InputStream body) (catch Exception _))))))
+
 (defn- debug-refetch
   "POST /debug/performance/refetch — re-run a Madek GET with current credentials.
-  Result is recorded in the performance log like a normal export request."
+  Result is recorded in the performance log like a normal export request.
+  data-stream URLs are fetched as a stream and capped so originals are not
+  loaded into memory."
   [request]
   (if-not (debug-endpoints-enabled?)
     {:status 404 :body "Not Found"}
@@ -92,13 +118,20 @@
 
         :else
         (try
-          (let [opts (-> (state/connection-http-options)
-                         (update :headers merge {"accept" "application/json"})
-                         (merge {:as :text
-                                 :throw-exceptions false
-                                 :coerce :false}))
+          (let [stream? (data-stream-url? url)
+                opts (-> (state/connection-http-options)
+                         (cond-> (not stream?)
+                           (update :headers merge {"accept" "application/json"}))
+                         (merge (if stream?
+                                  {:as :stream
+                                   :throw-exceptions false}
+                                  {:as :text
+                                   :throw-exceptions false
+                                   :coerce :false})))
                 resp (request-log/http-get url opts)
                 status (:status resp)]
+            (when stream?
+              (consume-stream-prefix! (:body resp) refetch-stream-limit))
             (response {:ok true
                        :url url
                        :status status
@@ -176,6 +209,35 @@
     :api-v2 (step1-title-via-api-v2 id entity-type)
     (step1-title-via-roa id entity-type)))
 
+(defn- reset-download-run! []
+  (prefix-options/abort!)
+  (perf-log/clear!)
+  (request-log/clear!)
+  (swap! state/db
+         (fn [db]
+           (-> db
+               (assoc-in [:download :items] {})
+               (assoc-in [:download :errors] nil)
+               (assoc-in [:download :data-check] nil)
+               (assoc-in [:download :download-started] false)
+               (assoc-in [:download :download-finished] false)
+               (assoc-in [:download :download-cancelled] false)
+               (assoc-in [:download :cancel-requested] false)
+               (assoc-in [:download :step2-completed] false)
+               (assoc-in [:download :recursive] false)
+               (assoc-in [:download :skip_media_files] false)
+               (assoc-in [:download :prefix_meta_key] "")
+               (assoc-in [:download :prefix_dashes] false)
+               (assoc-in [:download :prefix_initials] false)))))
+
+(defn- reset-download-run-for-new-entity!
+  "Drop the previous run when step 1 resolves a different entity.
+  Called before the title fetch so that request is the first new log row."
+  [id]
+  (when-let [previous (get-in @state/db [:download :entity :uuid])]
+    (when (not= (str id) (str previous))
+      (reset-download-run!))))
+
 (defn download-step1
   "Resolve entity title for the download form.
 
@@ -202,7 +264,8 @@
                        (throw (ex-info "Unknown entity type"
                                        {:type :resolve-entity-url-failed})))
          target-dir (coerce-target-directory! (:target-directory body))
-         title (step1-fetch-title id entity-type)]
+         title (do (reset-download-run-for-new-entity! id)
+                   (step1-fetch-title id entity-type))]
      (do (swap! state/db
                 (fn [db dl-entity target-dir]
                   (deep-merge db

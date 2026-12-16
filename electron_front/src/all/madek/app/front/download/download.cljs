@@ -7,6 +7,7 @@
     [madek.app.front.request :as request]
     [madek.app.front.connection :as connection]
     [madek.app.front.debug :as debug]
+    [madek.app.front.download.session :as session]
     [madek.app.front.download.progress :as dl-progress]
 
     [clojure.string :as string]
@@ -25,18 +26,23 @@
     (i18n/t :download/entity-unknown)))
 
 (defn entity-export-line-component []
-  (when-let [entity (:entity @download*)]
-    (when-let [title (presence (:title entity))]
-      [:div.summary.entity-export-line
-       [:p
-        (i18n/t :download/export-the)
-        (entity-type-label (:type entity)) " "
-        [:a {:href "#"
-             :on-click (fn [e]
-                         (.preventDefault e)
-                         (when-let [url (:url entity)]
-                           (bridge/open-external url)))}
-         [:em title]]]])))
+  (when-let [dl @download*]
+    (when (or (:step1-completed dl)
+              (:download-started dl)
+              (:download-finished dl)
+              (not @session/hide-entity-line*))
+      (when-let [entity (:entity dl)]
+        (when-let [title (presence (:title entity))]
+          [:div.summary.entity-export-line
+           [:p
+            (i18n/t :download/export-the)
+            (entity-type-label (:type entity)) " "
+            [:a {:href "#"
+                 :on-click (fn [e]
+                             (.preventDefault e)
+                             (when-let [url (:url entity)]
+                               (bridge/open-external url)))}
+             [:em title]]]])))))
 
 (defn item-public-id [id]
   (dl-progress/item-public-id id))
@@ -291,6 +297,7 @@
    [item-checklist-component]])
 
 (defn clear-export-steps []
+  (session/clean-step-views!)
   (let [req {:method :patch
              :json-params
              {:step1-completed false
