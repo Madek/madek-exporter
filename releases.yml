@@ -1,3 +1,36 @@
+####### 0.11.5 ######################################################################
+
+- version_major: 0
+  version_minor: 11
+  version_patch: 5
+  version_pre: 
+  version_build: NULL
+  name: NULL
+
+  description: |
+
+    Fixes and Features
+    ------------------
+
+    * Follow Madek HTTP redirects while keeping Authorization: Apache 307s `medienarchiv.zhdk.ch` `/api` to `zhdk.medienarchiv.ch`. Later JSON-ROA `/api` calls use the remembered `:suggested-url`; `/api-v2` stays on the configured (alias) host.
+    * After an alias `/api` redirect, store `:suggested-url` even when Cloudflare then blocks, so download, CLI, step 1, and prefix-options hit the canonical host directly.
+    * Cloudflare bot challenges (403 / “Just a moment…” / HTML instead of JSON) surface as “Requests are blocked, try using a VPN” on speaking-URL resolve, export step 1, and prefix-options.
+    * Speaking/custom URLs: treat ZHdK host aliases as the same site. Entries prefer HTML `og:url`, then the Madek API (`/api-v2/custom_urls/:slug`, `/api/media-entries/:slug`). Sets prefer the Madek API, then CollectionShow React props in HTML. HTML and API fetches follow redirects with auth.
+    * Help: speaking-URL copy now describes entry `og:url` vs set API / CollectionShow. Export step 1 resolve errors are shown in red.
+    * Export step 1 title and step 2 prefix-options follow the selected API mode (`api` / `both` → JSON-ROA `/api` on `:suggested-url`; `api-v2` → REST on the configured host).
+    * Download checklist items are zebra-striped. Download item list is sorted by `created_at` (then type and id).
+    * Debug → Performance: filter by API (`api` / `api-v2` / other), status (including not 2xx), and route (UUIDs collapsed to `{id}`). Expanded rows show request headers, followed redirects, and Cloudflare challenge warnings. Copy as curl (URL, method, User-Agent, Authorization) for Postman or a terminal.
+    * Debug → Failed requests: list Madek 4xx/5xx/ERR calls paired with a captured `/api` ↔ `/api-v2` counterpart, or a reconstructed opposite URL (including export twins `meta-data-related` ↔ `meta-data` and `media-files` ↔ `media-file`). Refetch one or both with current credentials. JVM `POST /debug/performance/refetch` is limited to GET on the connected Madek `/api` or `/api-v2` host.
+    * Download view (when Performance is enabled): “Debug: compare failed api / api-v2 responses” opens Debug → Failed requests.
+    * i18n: Debug / failed-request and speaking-URL strings for DE/EN; update FR/IT/ES/ZH.
+    * Tests: speaking-URL resolve against HTML fixtures and the fake Madek API; keep-auth redirect and `:suggested-url` coverage; `bin/test-login` runs the new suites.
+
+    Notes
+    -----
+
+    * Same packaging, toolchain, and platform notes as 0.11.4.
+    * Rebuild the Electron front and JVM after pulling (`bin/build-electron-prod`, `bin/build-jvm-main-prod`) for the redirect, Cloudflare, Debug, and export changes.
+
 ####### 0.11.4 ######################################################################
 
 - version_major: 0

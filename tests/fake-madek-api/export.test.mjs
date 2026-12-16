@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import http from 'node:http';
-import { describe, it } from 'node:test';
+import path from 'node:path';
+import { describe, it, before, after } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   FAKE_MEDIA_ENTRY_ID,
   FAKE_MEDIA_ENTRY_TITLE,
+  FAKE_MEDIA_FILE_ID,
   FAKE_SET_ID,
   FAKE_SET_MEDIA_ENTRY_IDS,
   exportPaths,
 } from './export-fixtures.mjs';
+
+const serverPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'server.mjs');
 
 const TOKEN = process.env.FAKE_MADEK_API_TOKEN || 'test-token';
 const base =
@@ -150,6 +156,22 @@ describe('fake-madek-api v2 export fixtures', () => {
     assert.match(keys.body, /madek_core:title/);
   });
 
+  it('serves media-files list and /api file chain as 200 by default', async () => {
+    const listed = await getV2(
+      `/api-v2/media-entries/${FAKE_MEDIA_ENTRY_ID}/media-files/`
+    );
+    assert.equal(listed.status, 200);
+    assert.match(listed.body, new RegExp(FAKE_MEDIA_FILE_ID));
+
+    const mediaFile = await get(
+      `/api/media-entries/${FAKE_MEDIA_ENTRY_ID}/media-file/`
+    );
+    assert.equal(mediaFile.status, 200);
+    const stream = await get(`/api/media-files/${FAKE_MEDIA_FILE_ID}/data-stream/`);
+    assert.equal(stream.status, 200);
+    assert.match(stream.body, /fake-madek-media-file-bytes/);
+  });
+
   it('serves meta-keys list without pagination query', async () => {
     const keys = await getV2('/api-v2/meta-keys/');
     assert.equal(keys.status, 200);
@@ -198,5 +220,104 @@ describe('fake-madek-api v2 export fixtures', () => {
     const paths = logged.body.requests.map((r) => r.path);
     assert.ok(paths.some((p) => p.startsWith('/api/') && !p.startsWith('/api-v2')));
     assert.ok(paths.some((p) => p.startsWith('/api-v2/')));
+  });
+});
+
+function waitFor(url, headers, timeoutMs = 10_000) {
+  const started = Date.now();
+  return new Promise((resolve, reject) => {
+    const attempt = () => {
+      const req = http.get(url, { headers }, (res) => {
+        res.resume();
+        if (res.statusCode && res.statusCode < 500) resolve(res.statusCode);
+        else if (Date.now() - started > timeoutMs) {
+          reject(new Error(`timed out waiting for ${url} (${res.statusCode})`));
+        } else {
+          setTimeout(attempt, 100);
+        }
+      });
+      req.on('error', () => {
+        if (Date.now() - started > timeoutMs) reject(new Error(`timed out waiting for ${url}`));
+        else setTimeout(attempt, 100);
+      });
+    };
+    attempt();
+  });
+}
+
+describe('fake-madek-api api-v2 media-files 500 (FAKE_MADEK_MEDIA_FILES_STATUS)', () => {
+  let child;
+  let failBase;
+
+  before(async () => {
+    const port = 21191 + Math.floor(Math.random() * 1000);
+    failBase = `http://127.0.0.1:${port}`;
+    child = spawn(process.execPath, [serverPath], {
+      env: {
+        ...process.env,
+        FAKE_MADEK_API_PORT: String(port),
+        FAKE_MADEK_API_TOKEN: TOKEN,
+        FAKE_MADEK_MEDIA_FILES_STATUS: '500',
+      },
+      stdio: 'ignore',
+    });
+    await waitFor(`${failBase}/api-v2/_export-stubs-ready`, {
+      Accept: 'application/json',
+      Authorization: `token ${TOKEN}`,
+    });
+  });
+
+  after(() => {
+    if (child && !child.killed) child.kill('SIGTERM');
+  });
+
+  function getOn(pathname, accept) {
+    return new Promise((resolve, reject) => {
+      http
+        .get(
+          `${failBase}${pathname}`,
+          {
+            headers: {
+              Accept: accept,
+              Authorization: `token ${TOKEN}`,
+            },
+          },
+          (res) => {
+            let body = '';
+            res.on('data', (c) => {
+              body += c;
+            });
+            res.on('end', () => resolve({ status: res.statusCode, body }));
+          }
+        )
+        .on('error', reject);
+    });
+  }
+
+  it('returns 500 for the v2 media-files list and 200 for the /api file chain', async () => {
+    const listed = await getOn(
+      `/api-v2/media-entries/${FAKE_MEDIA_ENTRY_ID}/media-files/`,
+      'application/json'
+    );
+    assert.equal(listed.status, 500);
+
+    const mediaFile = await getOn(
+      `/api/media-entries/${FAKE_MEDIA_ENTRY_ID}/media-file/`,
+      'application/json-roa+json'
+    );
+    assert.equal(mediaFile.status, 200);
+
+    const stream = await getOn(
+      `/api/media-files/${FAKE_MEDIA_FILE_ID}/data-stream/`,
+      'application/json-roa+json'
+    );
+    assert.equal(stream.status, 200);
+    assert.match(stream.body, /fake-madek-media-file-bytes/);
+
+    const v2Stream = await getOn(
+      `/api-v2/media-files/${FAKE_MEDIA_FILE_ID}/data-stream/`,
+      'application/json'
+    );
+    assert.equal(v2Stream.status, 200);
   });
 });

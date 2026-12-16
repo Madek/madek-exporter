@@ -4,12 +4,16 @@
   from the UI to this JVM.
 
   Madek entries also keep response headers and a truncated body preview so
-  Cloudflare challenges (403 + challenge HTML) are visible in the UI."
+  Cloudflare challenges (403 + challenge HTML) are visible in the UI.
+  Already-parsed JSON (maps and vectors) is re-serialized into that preview.
+  Stream bodies are left unread."
   (:require
+   [cheshire.core :as cheshire]
    [clj-http.client :as http-client]
    [clojure.string :as string]
    [madek.exporter.http-redirects :as http-redirects])
   (:import
+   [java.io InputStream Reader]
    [java.time Instant]))
 
 (def ^:private max-entries 1000)
@@ -59,14 +63,33 @@
                   v))
               headers))))
 
+(defn- stream-body? [body]
+  (or (instance? InputStream body)
+      (instance? Reader body)))
+
 (defn- body-preview
-  "Only capture already-materialized string bodies — never consume streams."
+  "Truncated preview of an already-materialized body.
+
+  Strings stay whitespace-collapsed text. Parsed JSON (map or vector) is
+  serialized with Cheshire, then truncated to `body-preview-limit`.
+  InputStreams and Readers are omitted and never read."
   [body]
-  (when (string? body)
+  (cond
+    (string? body)
     (-> body
         (string/replace #"\s+" " ")
         (string/trim)
-        (truncate-str body-preview-limit))))
+        (truncate-str body-preview-limit))
+
+    (stream-body? body)
+    nil
+
+    (or (map? body) (vector? body))
+    (try
+      (-> (cheshire/generate-string body)
+          (truncate-str body-preview-limit))
+      (catch Exception _
+        nil))))
 
 (defn- cloudflare-challenge? [status headers body]
   (boolean

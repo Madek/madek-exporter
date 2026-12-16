@@ -5,6 +5,10 @@
  * Usage: node tests/fake-madek-api/server.mjs
  * Env:   FAKE_MADEK_API_PORT (default 9191)
  *        FAKE_MADEK_API_TOKEN (default test-token)
+ *        FAKE_MADEK_MEDIA_FILES_STATUS — HTTP status for
+ *          GET /api-v2/media-entries/:id/media-files/ (default 200).
+ *          Set to 500 to simulate a v2 file-list failure while /api
+ *          media-file and data-stream stay 200.
  */
 import http from 'node:http';
 import {
@@ -51,6 +55,19 @@ const EXPECTED_TOKEN =
   process.env.FAKE_MADEK_API_TOKEN ?? process.env.FAKE_MADEK_TOKEN ?? 'test-token';
 /** When `1`, v2 routes are absent (simulates Madek without /api-v2). */
 const V2_DISABLED = process.env.FAKE_MADEK_API_V2_DISABLED === '1';
+/**
+ * Status for GET /api-v2/media-entries/:id/media-files/.
+ * Unset or invalid stays 200 so existing export fixtures keep working.
+ * /api media-file and data-stream are unaffected.
+ */
+function mediaFilesListStatus() {
+  const raw = process.env.FAKE_MADEK_MEDIA_FILES_STATUS;
+  if (raw == null || String(raw).trim() === '') return 200;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 100 || n > 599) return 200;
+  return n;
+}
+const MEDIA_FILES_STATUS = mediaFilesListStatus();
 const BASE = `http://127.0.0.1:${PORT}`;
 const LOG = '[fake-madek-api]';
 
@@ -557,6 +574,13 @@ function handleApiV2(req, res, path) {
     /^\/api-v2\/media-entries\/([0-9a-f-]{36})\/media-files\/?$/
   );
   if (req.method === 'GET' && meFilesMatch) {
+    if (MEDIA_FILES_STATUS !== 200) {
+      sendJson(res, MEDIA_FILES_STATUS, {
+        message: 'media-files list failed',
+        status: MEDIA_FILES_STATUS,
+      });
+      return true;
+    }
     const entry = findMediaEntry(meFilesMatch[1]);
     if (!entry) {
       sendJson(res, 404, { message: 'Not found' });
@@ -711,6 +735,11 @@ server.listen(PORT, '127.0.0.1', () => {
     console.log(
       `${LOG} v2 export stubs: /api-v2/vocabularies/, /api-v2/meta-keys/, /api-v2/media-entries/{id}/…`
     );
+    if (MEDIA_FILES_STATUS !== 200) {
+      console.log(
+        `${LOG} GET /api-v2/media-entries/:id/media-files/ → HTTP ${MEDIA_FILES_STATUS} (FAKE_MADEK_MEDIA_FILES_STATUS)`
+      );
+    }
   }
   console.log(
     `${LOG} HTML resolve stubs: /entries/{uuid|${FAKE_MEDIA_ENTRY_SPEAKING}}, ` +

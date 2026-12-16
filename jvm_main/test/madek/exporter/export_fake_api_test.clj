@@ -433,3 +433,124 @@
   (let [gen (prefix-options/abort!)]
     (is (= 204 (:status (web/patch-download {:body {:step1-completed false}}))))
     (is (prefix-options/aborted? gen))))
+
+(defn- project-root []
+  (let [dir (io/file (System/getProperty "user.dir"))]
+    (if (.isFile (io/file dir "tests/fake-madek-api/server.mjs"))
+      dir
+      (throw (ex-info "tests/fake-madek-api/server.mjs not found; run lein from the repo root"
+                      {:user-dir (str dir)})))))
+
+(defn- free-port []
+  (with-open [ss (java.net.ServerSocket. 0)]
+    (.getLocalPort ss)))
+
+(defn- http-up? [url]
+  (try
+    (<= 200 (:status (http/get url {:throw-exceptions false
+                                    :socket-timeout 300
+                                    :conn-timeout 300}))
+        299)
+    (catch Exception _
+      false)))
+
+(defn- start-media-files-500-server!
+  "Fake Madek with FAKE_MADEK_MEDIA_FILES_STATUS=500. /api file routes stay 200."
+  []
+  (let [port (free-port)
+        root (project-root)
+        log-file (io/file (System/getProperty "java.io.tmpdir")
+                          (str "fake-madek-media-files-500-" port ".log"))
+        pb (doto (ProcessBuilder. ["node" "tests/fake-madek-api/server.mjs"])
+             (.directory root)
+             (.redirectErrorStream true)
+             (.redirectOutput log-file))
+        base (str "http://127.0.0.1:" port)]
+    (doto (.environment pb)
+      (.put "FAKE_MADEK_API_PORT" (str port))
+      (.put "FAKE_MADEK_API_TOKEN" valid-token)
+      (.put "FAKE_MADEK_MEDIA_FILES_STATUS" "500"))
+    (let [proc (.start pb)]
+      (loop [n 0]
+        (cond
+          (not (.isAlive proc))
+          (throw (ex-info "fake-madek-api exited before listening"
+                          {:log (slurp log-file)}))
+
+          (http-up? (str base "/api-v2/_export-stubs-ready"))
+          {:proc proc :base base :log log-file}
+
+          (> n 50)
+          (do (.destroyForcibly proc)
+              (throw (ex-info "fake-madek-api did not start"
+                              {:log (try (slurp log-file) (catch Exception _ ""))})))
+
+          :else
+          (do (Thread/sleep 100) (recur (inc n))))))))
+
+(defn- stop-server! [proc]
+  (when proc
+    (.destroy proc)
+    (when-not (.waitFor proc 2 java.util.concurrent.TimeUnit/SECONDS)
+      (.destroyForcibly proc)
+      (.waitFor proc 2 java.util.concurrent.TimeUnit/SECONDS))))
+
+(defn- await-download-finished! []
+  (loop [n 0]
+    (cond
+      (get-in @state/db [:download :download-finished]) true
+      (> n 200) false
+      :else (do (Thread/sleep 100) (recur (inc n))))))
+
+(defn- status-2xx? [status]
+  (and (integer? status) (<= 200 status 299)))
+
+(defn- perf-entries-matching [re]
+  (filter #(re-find re (str (:url %))) (perf-log/entries)))
+
+(deftest perf-log-records-api-file-chain-when-api-v2-media-files-500
+  (let [{:keys [proc base]} (start-media-files-500-server!)]
+    (try
+      (let [target-dir (doto (io/file (System/getProperty "java.io.tmpdir")
+                                      (str "madek-file-chain-500-" (System/nanoTime)))
+                         (.mkdirs)
+                         (.deleteOnExit))
+            response (connection/connect-to-madek-server
+                      {:body {:url base
+                              :api-token valid-token
+                              :sign-in-method :token
+                              :api-mode "both"}})]
+        (is (= 202 (:status response)) "connect to fake Madek with media-files 500")
+        (is (= 204 (:status (web/download-step1
+                             {:body {:entity-id media-entry-id
+                                     :entity-type "entry"
+                                     :url (str base "/entries/" media-entry-id)
+                                     :target-directory (.getAbsolutePath target-dir)}}))))
+        (is (= 204 (:status (web/patch-download
+                             {:body {:step2-completed true
+                                     :skip_media_files false
+                                     :recursive false}}))))
+        (perf-log/clear!)
+        (is (= 202 (:status (web/download {}))))
+        (is (await-download-finished!)
+            "both-mode export ends after the api-v2 media-files 500")
+        (let [api-media-file (perf-entries-matching
+                              #"/api/media-entries/[^/]+/media-file")
+              api-stream (filter #(not (string/includes? (str (:url %)) "/api-v2/"))
+                                 (perf-entries-matching
+                                  #"/api/media-files/[^/]+/data-stream"))
+              v2-list (perf-entries-matching
+                       #"/api-v2/media-entries/[^/]+/media-files")]
+          (is (seq api-media-file)
+              (str "/api media-file in perf-log, got "
+                   (mapv #(select-keys % [:url :status]) (perf-log/entries))))
+          (is (every? #(status-2xx? (:status %)) api-media-file))
+          (is (seq api-stream)
+              (str "/api data-stream in perf-log, got "
+                   (mapv #(select-keys % [:url :status]) (perf-log/entries))))
+          (is (every? #(status-2xx? (:status %)) api-stream))
+          (is (some #(= 500 (:status %)) v2-list)
+              (str "api-v2 media-files list status 500, got "
+                   (mapv #(select-keys % [:url :status]) v2-list)))))
+      (finally
+        (stop-server! proc)))))
