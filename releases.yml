@@ -19,11 +19,12 @@
     * Help: speaking-URL copy now describes entry `og:url` vs set API / CollectionShow. Export step 1 resolve errors are shown in red.
     * Export step 1 title and step 2 prefix-options follow the selected API mode (`api` / `both` → JSON-ROA `/api` on `:suggested-url`; `api-v2` → REST on the configured host).
     * Download checklist items are zebra-striped. Download item list is sorted by `created_at` (then type and id).
-    * Debug → Performance: filter by API (`api` / `api-v2` / other), status (including not 2xx), and route (UUIDs collapsed to `{id}`). Expanded rows show request headers, followed redirects, and Cloudflare challenge warnings. Copy as curl (URL, method, User-Agent, Authorization) for Postman or a terminal.
-    * Debug → Failed requests: list Madek 4xx/5xx/ERR calls paired with a captured `/api` ↔ `/api-v2` counterpart, or a reconstructed opposite URL (including export twins `meta-data-related` ↔ `meta-data` and `media-files` ↔ `media-file`). Refetch one or both with current credentials. JVM `POST /debug/performance/refetch` is limited to GET on the connected Madek `/api` or `/api-v2` host.
+    * Debug → Performance: filter by API (`api` / `api-v2` / other), status (including not 2xx), and route (UUIDs collapsed to `{id}`). Expanded rows show request headers, followed redirects, and Cloudflare challenge warnings. Parsed JSON maps and vectors are serialized into body previews; data-stream bodies stay unread. Copy as curl (URL, method, User-Agent, Authorization) for Postman or a terminal.
+    * Debug → Failed requests: originals and previews grouped by media entry, with `/api` and `/api-v2` metadata, data-stream, and preview steps side by side (done `2xx`, failed, or not requested). Filter to files that have a failed request. Other 4xx/5xx/ERR calls stay paired with a captured counterpart or a reconstructed opposite URL. Refetch one request or a file chain. Data-stream refetch reads only a short prefix. JVM `POST /debug/performance/refetch` is limited to GET on the connected Madek `/api` or `/api-v2` host.
     * Download view (when Performance is enabled): “Debug: compare failed api / api-v2 responses” opens Debug → Failed requests.
-    * i18n: Debug / failed-request and speaking-URL strings for DE/EN; update FR/IT/ES/ZH.
-    * Tests: speaking-URL resolve against HTML fixtures and the fake Madek API; keep-auth redirect and `:suggested-url` coverage; `bin/test-login` runs the new suites.
+    * Back from the download view to step 1 clears the previous entity line, step-2 options, and prefix picker. A different URL also hides Debug performance and failed-request rows from the previous entity; returning to the last submitted URL shows those rows again. Submitting a different entity clears them on the server before the new title fetch.
+    * i18n: Debug / failed-request, file-chain, and speaking-URL strings for DE/EN; update FR/IT/ES/ZH.
+    * Tests: speaking-URL resolve against HTML fixtures and the fake Madek API; keep-auth redirect and `:suggested-url` coverage; JSON body previews vs unread streams; fake API api-v2 media-files 500 still records the `/api` file chain; `bin/test-login` runs the new suites.
 
     Notes
     -----
