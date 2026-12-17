@@ -265,12 +265,26 @@ JVM_PORT="$(run_node -e "const s=require('net').createServer();s.listen(0,'127.0
 JVM_PASSWORD="${MADEK_JVM_PASSWORD:-$(run_node -e "process.stdout.write(require('crypto').randomUUID())")}"
 
 APP_PID=""
+DRIVER_PID=""
+KEEP_APP=0
 cleanup() {
   local status=$?
+  if [[ "$KEEP_APP" -eq 1 ]]; then
+    if [[ -f "${USER_DATA_DIR}/logs/app.log" ]]; then
+      {
+        echo "----- user-data logs/app.log -----"
+        cat "${USER_DATA_DIR}/logs/app.log"
+      } >>"$LOG_FILE" 2>/dev/null || true
+    fi
+    return "$status"
+  fi
   if [[ -n "${JVM_PORT:-}" ]]; then
     curl -sS -o /dev/null -X POST \
       -H "Authorization: Basic $(printf 'e2e:%s' "$JVM_PASSWORD" | base64 | tr -d '\n')" \
       "http://127.0.0.1:${JVM_PORT}/shutdown" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "${DRIVER_PID}" ]] && kill -0 "$DRIVER_PID" >/dev/null 2>&1; then
+    kill "$DRIVER_PID" >/dev/null 2>&1 || true
   fi
   if [[ -n "${APP_PID}" ]]; then
     sleep 1
@@ -322,8 +336,22 @@ fi
 
 log "Playwright driver tests/artefact/run.mjs (JVM port ${JVM_PORT})"
 set +e
-run_node "${ROOT}/tests/artefact/run.mjs"
-capture_status=$?
+run_node "${ROOT}/tests/artefact/run.mjs" &
+DRIVER_PID=$!
+capture_status=1
+status_file="${RUN_DIR}/capture-status"
+while [[ ! -f "$status_file" ]]; do
+  if ! kill -0 "$DRIVER_PID" >/dev/null 2>&1; then
+    wait "$DRIVER_PID"
+    capture_status=$?
+    break
+  fi
+  sleep 0.2
+done
+if [[ -f "$status_file" ]]; then
+  capture_status="$(tr -d '[:space:]' < "$status_file")"
+  [[ "$capture_status" =~ ^[0-9]+$ ]] || capture_status=1
+fi
 set -e
 
 echo >&2
@@ -338,13 +366,30 @@ else
 fi
 
 echo "$RUN_DIR"
+if [[ "$capture_status" -eq 0 && "$analyze_status" -eq 0 ]]; then
+  printf 'close\n' >"${RUN_DIR}/close-app"
+  set +e
+  wait "$DRIVER_PID"
+  set -e
+  log "OK ${RUN_DIR}"
+  exit 0
+fi
+
+KEEP_APP=1
+printf 'keep\n' >"${RUN_DIR}/keep-app"
+# Detach the Playwright driver so this script can exit while the app stays up.
+if [[ -n "${DRIVER_PID}" ]]; then
+  disown "$DRIVER_PID" 2>/dev/null || true
+fi
+if kill -0 "${DRIVER_PID}" >/dev/null 2>&1; then
+  log "left packaged app open for inspection; JVM 127.0.0.1:${JVM_PORT}"
+  log "user-data ${USER_DATA_DIR}"
+else
+  log "capture driver already exited; packaged app may already be stopped"
+fi
 if [[ "$capture_status" -ne 0 ]]; then
   log "capture failed with status ${capture_status}"
   exit "$capture_status"
 fi
-if [[ "$analyze_status" -ne 0 ]]; then
-  log "FAIL ${RUN_DIR}"
-  exit "$analyze_status"
-fi
-log "OK ${RUN_DIR}"
-exit 0
+log "FAIL ${RUN_DIR}"
+exit "$analyze_status"

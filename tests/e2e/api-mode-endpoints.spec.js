@@ -138,6 +138,10 @@ test.describe('export endpoints by API mode', () => {
     await expect(page.getByRole('heading', { name: /Download \/ Export Finished/i })).toBeVisible({
       timeout: 90_000,
     });
+    await expect(page.locator('.download-stop-timer')).toContainText(/Stop time/);
+    await expect(page.locator('.download-stop-timer')).toContainText(
+      /api:\s*\d{2}:\d{2}\.\d{2}\s*sec/
+    );
 
     const paths = await fakeRequestPaths();
     expectPathsForApi(paths, 'api', 'export api');
@@ -169,6 +173,10 @@ test.describe('export endpoints by API mode', () => {
     await expect(page.getByRole('heading', { name: /Download \/ Export Finished/i })).toBeVisible({
       timeout: 90_000,
     });
+    await expect(page.locator('.download-stop-timer')).toContainText(/Stop time/);
+    await expect(page.locator('.download-stop-timer')).toContainText(
+      /api-v2:\s*\d{2}:\d{2}\.\d{2}\s*sec/
+    );
 
     const paths = await fakeRequestPaths();
     expectPathsForApi(paths, 'api-v2', 'export api-v2');
@@ -201,6 +209,16 @@ test.describe('export endpoints by API mode', () => {
     await expect(page.getByRole('heading', { name: /Download \/ Export Finished/i })).toBeVisible({
       timeout: 90_000,
     });
+    await expect(page.locator('.download-stop-timer')).toContainText(/Stop time/);
+    await expect(page.locator('.download-stop-timer')).toContainText(
+      /Stop time\s+\d{2}:\d{2}\.\d{2}\s*sec/
+    );
+    await expect(page.locator('.download-stop-timer')).toContainText(
+      /api:\s*\d{2}:\d{2}\.\d{2}\s*sec/
+    );
+    await expect(page.locator('.download-stop-timer')).toContainText(
+      /api-v2:\s*\d{2}:\d{2}\.\d{2}\s*sec/
+    );
 
     const paths = await fakeRequestPaths();
     expectPathsForApi(paths, 'both', 'export both');

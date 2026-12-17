@@ -119,20 +119,21 @@ Fill `MADEK_URL` and `MADEK_TOKEN` in `.env`. Optional: `MADEK_ROUTES_FILE`, `MA
 
 Export wizard options can be set in `.env` and overridden per route:
 
+- `MADEK_EXPORT_API`: `api`, `api-v2`, or `both`. Default `both`.
 - `MADEK_EXPORT_RECURSIVE`: `1` or `0`. Unset recurses on `/sets/` and leaves entries non-recursive.
 - `MADEK_EXPORT_MEDIA_FILES`: `1` downloads media files, `0` skips them. Default `1`.
 - `MADEK_EXPORT_PREFIX`: meta-key id such as `madek_core:title`, or empty / `none` for no prefix.
 
 A route line may add `recursive=1|0`, `media-files=1|0`, `skip-files=1|0`, and `prefix=…` after the URL. Example: `/sets/film_minormaterial_2025 recursive=1 media-files=1 prefix=madek_core:title`.
 
-The runner uses the local zip in `target/dist/` for this OS and architecture (`Madek-Exporter_Mac-OS-ARM64.zip` on Darwin arm64, `Madek-Exporter_Mac-OS-x64.zip` on Darwin x64, the matching Linux portable zip, or `Madek-Exporter_Windows.zip`). If that zip is missing, `./bin/test-artefact-run` builds it with the local zip script. It unpacks the zip, launches the packaged app with Playwright, connects in the UI, sets API mode **both**, and walks the export wizard for each route with those options. On Step 3, after the review shows recursive, media-files, and prefix, Playwright pauses for `MADEK_EXPORT_CONFIG_PAUSE_MS` (default 2000) and writes `config.png` in the route directory.
+The runner uses the local zip in `target/dist/` for this OS and architecture (`Madek-Exporter_Mac-OS-ARM64.zip` on Darwin arm64, `Madek-Exporter_Mac-OS-x64.zip` on Darwin x64, the matching Linux portable zip, or `Madek-Exporter_Windows.zip`). If that zip is missing, `./bin/test-artefact-run` builds it with the local zip script. It unpacks the zip, launches the packaged app with Playwright, connects in the UI, sets API mode from `MADEK_EXPORT_API`, and walks the export wizard for each route with those options. The download view shows a stop timer as `mm:ss.hh sec`, including separate `api` and `api-v2` times. On Step 3, after the review shows recursive, media-files, and prefix, Playwright pauses for `MADEK_EXPORT_CONFIG_PAUSE_MS` (default 2000) and writes `config.png` in the route directory.
 
 ```zsh
 ./bin/test-artefact-run
 ./bin/test-artefact-analyze
 ```
 
-At the end of `./bin/test-artefact-run`, the same check runs automatically and prints a summary: host, zip, duration, connect, then each route with title, URL, export options, timing, `/api` and `/api-v2` 2xx counts, compare counts, and every failed Madek request. The run fails if capture failed, any captured Madek request failed, or `/api` or `/api-v2` did not succeed. The same text is written to `summary.txt` in the run directory. Results go under `tmp/artefact-tests/`. `./bin/test-artefact-analyze` defaults to the latest run; pass a run directory to check a specific one.
+At the end of `./bin/test-artefact-run`, the same check runs automatically and prints a summary: host, zip, duration, connect, then each route with title, URL, export options, timing, `/api` and `/api-v2` 2xx counts, compare counts, and every failed Madek request. Truncated file downloads count as failed requests even when the HTTP status was 200. The run fails if capture failed, any captured Madek request failed, or `/api` or `/api-v2` did not succeed. A failed run leaves the packaged app and JVM open so Debug → Performance and Failed requests can still be inspected. The same text is written to `summary.txt` in the run directory. Results go under `tmp/artefact-tests/`. `./bin/test-artefact-analyze` defaults to the latest run; pass a run directory to check a specific one.
 
 Login coverage (fake API, JVM connect, Playwright UI) mirrors Madek `/api`:
 

@@ -8,10 +8,11 @@
  * Optional: MADEK_ROUTES_FILE, MADEK_DOWNLOAD_TIMEOUT_MS, MADEK_JVM_PASSWORD,
  *           MADEK_USER_DATA_DIR, ARTEFACT_ELECTRON_LOG,
  *           MADEK_EXPORT_RECURSIVE, MADEK_EXPORT_MEDIA_FILES, MADEK_EXPORT_PREFIX,
- *           MADEK_EXPORT_CONFIG_PAUSE_MS
+ *           MADEK_EXPORT_API, MADEK_EXPORT_CONFIG_PAUSE_MS
  */
 
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -39,7 +40,11 @@ const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
 const JVM_WAIT_MS = 150_000;
 const UI_STEP_MS = 60_000;
 
-const API_MODE_BOTH = /^both →/;
+const API_MODE_LABEL = {
+  api: /^api \(\/api\)/,
+  'api-v2': /^api-v2 \(\/api-v2\)/,
+  both: /^both →/,
+};
 
 function log(msg) {
   process.stderr.write(`[artefact-run] ${msg}\n`);
@@ -170,11 +175,31 @@ function parseRoutesFile(filePath) {
   return routes;
 }
 
+function parseApiMode(raw) {
+  const v = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/_/g, '-');
+  if (!v) return 'both';
+  if (v === 'api' || v === 'api-v1' || v === 'v1') return 'api';
+  if (v === 'api-v2' || v === 'v2') return 'api-v2';
+  if (v === 'both') return 'both';
+  throw new Error(`Invalid MADEK_EXPORT_API: ${raw} (use api, api-v2, or both)`);
+}
+
+function availabilityAllows(availability, mode) {
+  if (mode === 'both') return availability === 'both';
+  if (mode === 'api') return availability === 'both' || availability === 'api';
+  if (mode === 'api-v2') return availability === 'both' || availability === 'api-v2';
+  return false;
+}
+
 function loadExportDefaults() {
   return {
     recursive: optionalBoolEnv('MADEK_EXPORT_RECURSIVE', null),
     mediaFiles: optionalBoolEnv('MADEK_EXPORT_MEDIA_FILES', true),
     prefix: parsePrefixValue(process.env.MADEK_EXPORT_PREFIX ?? ''),
+    api: parseApiMode(process.env.MADEK_EXPORT_API),
   };
 }
 
@@ -399,11 +424,13 @@ async function connectViaUi(page, madekUrl, token) {
   return connectRes;
 }
 
-async function setExportApiModeBoth(page) {
+async function setExportApiMode(page, mode) {
+  const label = API_MODE_LABEL[mode];
+  if (!label) throw new Error(`Unknown API mode: ${mode}`);
   const toggle = page.locator('#api-mode');
   await toggle.waitFor({ state: 'visible', timeout: 15_000 });
   const current = ((await toggle.textContent()) || '').trim();
-  if (API_MODE_BOTH.test(current)) return;
+  if (label.test(current)) return;
   if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
     await toggle.click();
   }
@@ -412,7 +439,7 @@ async function setExportApiModeBoth(page) {
     timeout: 10_000,
   });
   const option = page.locator('.api-mode-picker [role="option"]').filter({
-    hasText: API_MODE_BOTH,
+    hasText: label,
   });
   const modeWait = waitForJvmResponse(page, {
     method: 'PATCH',
@@ -422,9 +449,9 @@ async function setExportApiModeBoth(page) {
   await option.click();
   const modeRes = await parsePlaywrightResponse(await modeWait);
   if (!modeRes.ok) {
-    throw new Error(`UI API mode both failed with HTTP ${modeRes.status}`);
+    throw new Error(`UI API mode ${mode} failed with HTTP ${modeRes.status}`);
   }
-  await toggle.filter({ hasText: API_MODE_BOTH }).waitFor({ timeout: 10_000 });
+  await toggle.filter({ hasText: label }).waitFor({ timeout: 10_000 });
 }
 
 async function openExportPage(page) {
@@ -739,6 +766,27 @@ async function waitUntil(predicate, timeoutMs, label) {
   throw new Error(`${label} timed out after ${timeoutMs}ms`);
 }
 
+function jvmListening(port) {
+  return new Promise((resolve) => {
+    const socket = net.connect(port, '127.0.0.1');
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', () => resolve(false));
+  });
+}
+
+async function waitForBashVerdict(runDir) {
+  const closePath = path.join(runDir, 'close-app');
+  const keepPath = path.join(runDir, 'keep-app');
+  while (true) {
+    if (fs.existsSync(closePath)) return 'close';
+    if (fs.existsSync(keepPath)) return 'keep';
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+}
+
 async function main() {
   loadRepoEnv(repoRoot);
 
@@ -795,12 +843,13 @@ async function main() {
     recursive: exportDefaults.recursive,
     mediaFiles: exportDefaults.mediaFiles,
     prefix: exportDefaults.prefix || null,
+    api: exportDefaults.api,
   };
   writeJson(metaPath, meta, fs);
   log(
     `export defaults recursive=${
       exportDefaults.recursive == null ? 'sets' : exportDefaults.recursive
-    } media-files=${exportDefaults.mediaFiles} prefix=${exportDefaults.prefix || 'none'}`
+    } media-files=${exportDefaults.mediaFiles} prefix=${exportDefaults.prefix || 'none'} api=${exportDefaults.api}`
   );
 
   const client = makeJvmClient(port, password);
@@ -809,6 +858,7 @@ async function main() {
   let sente = null;
   let failed = false;
   const failures = [];
+  let thrown = null;
 
   try {
     log(`launching packaged app via Playwright: ${appBin}`);
@@ -831,14 +881,14 @@ async function main() {
     if (!connectRes.ok) {
       throw new Error(`UI connect failed with HTTP ${connectRes.status}`);
     }
-    if (availability !== 'both') {
+    if (!availabilityAllows(availability, exportDefaults.api)) {
       throw new Error(
-        `UI connect availability is ${JSON.stringify(availability)} (need both)`
+        `UI connect availability is ${JSON.stringify(availability)} (need ${exportDefaults.api})`
       );
     }
 
-    log('UI set export API mode both');
-    await setExportApiModeBoth(page);
+    log(`UI set export API mode ${exportDefaults.api}`);
+    await setExportApiMode(page, exportDefaults.api);
     await openExportPage(page);
 
     sente = await connectSente({
@@ -858,7 +908,11 @@ async function main() {
       const routeDir = path.join(runDir, 'routes', `${index}-${slug}`);
       const downloadDir = path.join(routeDir, 'download');
       fs.mkdirSync(downloadDir, { recursive: true });
-      writeJson(path.join(routeDir, 'options.json'), options, fs);
+      writeJson(
+        path.join(routeDir, 'options.json'),
+        { ...options, api: exportDefaults.api },
+        fs
+      );
       log(
         `route ${index} ${entityUrl} recursive=${options.recursive} media-files=${options.mediaFiles} prefix=${options.prefix || 'none'}`
       );
@@ -937,10 +991,12 @@ async function main() {
           failRoute(`GET /debug/performance HTTP ${perfRes.status}`);
         }
 
-        const compareRes = await checkDataViaUi(page);
-        writeJson(path.join(routeDir, 'compare.json'), httpResult(compareRes), fs);
-        if (!compareRes.ok && !routeFailed) {
-          failRoute(`UI Check data HTTP ${compareRes.status}`);
+        if (exportDefaults.api === 'both') {
+          const compareRes = await checkDataViaUi(page);
+          writeJson(path.join(routeDir, 'compare.json'), httpResult(compareRes), fs);
+          if (!compareRes.ok && !routeFailed) {
+            failRoute(`UI Check data HTTP ${compareRes.status}`);
+          }
         }
       } catch (err) {
         failRoute(err.message || String(err));
@@ -961,22 +1017,48 @@ async function main() {
           .catch(() => {});
       }
     }
+  } catch (err) {
+    failed = true;
+    thrown = err;
+    failures.push(err?.message || String(err));
+    log(`capture failed: ${err?.message || err}`);
+    if (page) {
+      await page
+        .screenshot({
+          path: path.join(runDir, 'failure.png'),
+          fullPage: true,
+        })
+        .catch(() => {});
+    }
   } finally {
     try {
       if (sente) await sente.close();
     } catch {
       /* ignore */
     }
-    if (app) {
-      await closePackagedApp(app, client);
-    } else {
-      await client.request('/shutdown', { method: 'POST' }).catch(() => {});
-    }
     meta.finishedAt = isoNow();
     writeJson(metaPath, meta, fs);
     redactRunDir(runDir);
+    fs.writeFileSync(path.join(runDir, 'capture-status'), failed ? '1\n' : '0\n');
   }
 
+  // Bash runs analyze next. Keep Playwright attached until that verdict so a
+  // failed run can leave the packaged app and JVM open for Debug inspection.
+  const verdict = await waitForBashVerdict(runDir);
+  if (verdict === 'keep' && app) {
+    log(
+      `left packaged app open for inspection; JVM 127.0.0.1:${port}; user-data ${userDataDir}`
+    );
+    while (await jvmListening(port)) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  } else if (app) {
+    await closePackagedApp(app, client);
+  } else {
+    await client.request('/shutdown', { method: 'POST' }).catch(() => {});
+  }
+
+  if (thrown) throw thrown;
   if (failed) {
     for (const line of failures) log(line);
     throw new Error(`${failures.length} route(s) failed`);
@@ -1026,5 +1108,13 @@ main().catch((err) => {
   const msg = String(err?.stack || err?.message || err);
   const safe = redactSecrets(msg, currentSecrets());
   process.stderr.write(`[artefact-run] ERROR: ${safe}\n`);
+  const runDir = process.env.ARTEFACT_RUN_DIR;
+  if (runDir) {
+    try {
+      fs.writeFileSync(path.join(runDir, 'capture-status'), '1\n');
+    } catch {
+      /* bash falls back to the driver exit status */
+    }
+  }
   process.exit(1);
 });

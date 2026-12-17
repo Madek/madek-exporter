@@ -223,6 +223,10 @@
                (assoc-in [:download :download-finished] false)
                (assoc-in [:download :download-cancelled] false)
                (assoc-in [:download :cancel-requested] false)
+               (assoc-in [:download :download-started-at] nil)
+               (assoc-in [:download :download-finished-at] nil)
+               (assoc-in [:download :download-seconds] nil)
+               (assoc-in [:download :api-timings] {})
                (assoc-in [:download :step2-completed] false)
                (assoc-in [:download :recursive] false)
                (assoc-in [:download :skip_media_files] false)
@@ -318,7 +322,62 @@
   (state/republish-full-to-all-clients!)
   (state/broadcast-download-logs!))
 
+(defn- now-ms []
+  (System/currentTimeMillis))
+
+(defn- seconds-between [start end]
+  (when (and (number? start) (number? end))
+    (max 0 (quot (- end start) 1000))))
+
+(defn- start-api-segment! [label]
+  (let [now (now-ms)]
+    (swap! state/db
+           (fn [db]
+             (let [timing (or (get-in db [:download :api-timings label]) {})]
+               (-> db
+                   (assoc-in [:download :api-timings label :ms] (or (:ms timing) 0))
+                   (assoc-in [:download :api-timings label :running] true)
+                   (assoc-in [:download :api-timings label :segment-started-at] now)))))))
+
+(defn- stop-api-segment! [label]
+  (let [now (now-ms)]
+    (swap! state/db
+           (fn [db]
+             (let [timing (or (get-in db [:download :api-timings label]) {})
+                   started (:segment-started-at timing)
+                   ms (or (:ms timing) 0)
+                   add (if (and (:running timing) (number? started))
+                         (max 0 (- now started))
+                         0)
+                   total (+ ms add)]
+               (-> db
+                   (assoc-in [:download :api-timings label :ms] total)
+                   (assoc-in [:download :api-timings label :seconds] (quot total 1000))
+                   (assoc-in [:download :api-timings label :running] false)
+                   (assoc-in [:download :api-timings label :segment-started-at] nil)))))))
+
+(defn- with-api-timing [label thunk]
+  (start-api-segment! label)
+  (try
+    (thunk)
+    (finally
+      (stop-api-segment! label))))
+
+(defn- finish-download-timing! []
+  (doseq [label [:api :api-v2]]
+    (when (get-in @state/db [:download :api-timings label :running])
+      (stop-api-segment! label)))
+  (let [now (now-ms)
+        started (get-in @state/db [:download :download-started-at])]
+    (swap! state/db
+           (fn [db]
+             (-> db
+                 (assoc-in [:download :download-finished-at] now)
+                 (assoc-in [:download :download-seconds]
+                           (or (seconds-between started now) 0)))))))
+
 (defn- mark-download-cancelled! []
+  (finish-download-timing!)
   (swap! state/db
          (fn [db]
            (deep-merge db
@@ -329,6 +388,7 @@
   (notify-download-ui!))
 
 (defn- mark-download-failed! [e]
+  (finish-download-timing!)
   (swap! state/db
          (fn [db e]
            (deep-merge db
@@ -369,6 +429,10 @@
                (assoc-in [:download :download-finished] false)
                (assoc-in [:download :download-cancelled] false)
                (assoc-in [:download :cancel-requested] false)
+               (assoc-in [:download :download-started-at] (now-ms))
+               (assoc-in [:download :download-finished-at] nil)
+               (assoc-in [:download :download-seconds] nil)
+               (assoc-in [:download :api-timings] {})
                (assoc-in [:download :errors] nil)
                (assoc-in [:download :items] {})
                (assoc-in [:download :data-check] nil)))))
@@ -402,29 +466,32 @@
                                      :transport (:transport run)
                                      :target-dir (:target-dir run)
                                      :entry-point (:entry-point run)})
-                 (binding [api/*export-api-label* (:label run)]
-                   (case (:transport run)
-                     :rest
-                     (let [ctx (export-api-v2/context (:entry-point run) http-options)]
-                       (case entity-type
-                         :collection (export-api-v2/download-set
-                                      ctx id (:target-dir run) recursive?
-                                      skip-media-files? prefix-meta-key)
-                         :media-entry (export-api-v2/download-media-entry
-                                       ctx id (:target-dir run) skip-media-files?
-                                       prefix-meta-key)))
-                     ;; :roa (default)
-                     (case entity-type
-                       :collection (export/download-set
-                                    id (:target-dir run) recursive? skip-media-files?
-                                    prefix-meta-key (:entry-point run) http-options)
-                       :media-entry (export/download-media-entry
-                                     id (:target-dir run) skip-media-files? prefix-meta-key
-                                     (:entry-point run) http-options)))))
+                 (with-api-timing (:label run)
+                   (fn []
+                     (binding [api/*export-api-label* (:label run)]
+                       (case (:transport run)
+                         :rest
+                         (let [ctx (export-api-v2/context (:entry-point run) http-options)]
+                           (case entity-type
+                             :collection (export-api-v2/download-set
+                                          ctx id (:target-dir run) recursive?
+                                          skip-media-files? prefix-meta-key)
+                             :media-entry (export-api-v2/download-media-entry
+                                           ctx id (:target-dir run) skip-media-files?
+                                           prefix-meta-key)))
+                         ;; :roa (default)
+                         (case entity-type
+                           :collection (export/download-set
+                                        id (:target-dir run) recursive? skip-media-files?
+                                        prefix-meta-key (:entry-point run) http-options)
+                           :media-entry (export/download-media-entry
+                                         id (:target-dir run) skip-media-files? prefix-meta-key
+                                         (:entry-point run) http-options)))))))
                (when (still-current?)
                  (if (download-cancelled?)
                    (mark-download-cancelled!)
                    (do
+                     (finish-download-timing!)
                      (swap! state/db
                             (fn [db] (assoc-in db [:download :download-finished] true)))
                      (notify-download-ui!)))))))]
@@ -461,7 +528,9 @@
                                    runs)})
      (when download-meta-data-schema?
        (doseq [run runs]
-         (download-meta-data-schema-for-run! run http-options)))
+         (with-api-timing (:label run)
+           (fn []
+             (download-meta-data-schema-for-run! run http-options)))))
      (start-download-future id runs recursive? skip-media-files? prefix-meta-key
                             http-options))
    {:status 202}))

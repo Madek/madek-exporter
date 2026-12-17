@@ -296,6 +296,102 @@
    [phase-checklist-component]
    [item-checklist-component]])
 
+(defn- as-ms [value]
+  (cond
+    (number? value) value
+    (string? value) (let [n (js/parseInt value 10)]
+                      (when-not (js/isNaN n) n))
+    :else nil))
+
+(defn- elapsed-ms [started-at finished-at now]
+  (when-let [start (as-ms started-at)]
+    (max 0 (- (or (as-ms finished-at) now) start))))
+
+(defn- pad2 [n]
+  (let [s (str n)]
+    (if (< (count s) 2) (str "0" s) s)))
+
+(defn- format-stop-time [ms]
+  (let [ms (max 0 (js/Math.floor ms))
+        hundredths (js/Math.floor (/ (mod ms 1000) 10))
+        total-secs (js/Math.floor (/ ms 1000))
+        minutes (js/Math.floor (/ total-secs 60))
+        seconds (mod total-secs 60)]
+    (str (pad2 minutes) ":" (pad2 seconds) "." (pad2 hundredths) " sec")))
+
+(defn- timing-field [timing key]
+  (or (get timing key)
+      (get timing (name key))))
+
+(defn- timing-for [timings label]
+  (or (get timings label)
+      (get timings (name label))))
+
+(defn- api-timing-ms [timing finished? now]
+  (when timing
+    (let [ms (or (as-ms (timing-field timing :ms)) 0)
+          running? (and (not finished?) (timing-field timing :running))
+          segment (as-ms (timing-field timing :segment-started-at))
+          extra (if (and running? segment) (max 0 (- now segment)) 0)]
+      (+ ms extra))))
+
+(defn- timer-api-labels []
+  (case (keyword (or (-> @state/jvm-main-db :connection :api-mode) :api))
+    :both [:api :api-v2]
+    :api-v2 [:api-v2]
+    [:api]))
+
+(defn- stop-timer-row [label timing finished? now]
+  (let [ms (api-timing-ms timing finished? now)
+        running? (and timing (not finished?) (timing-field timing :running))]
+    ^{:key (name label)}
+    [:li {:style {:font-variant-numeric "tabular-nums"}}
+     (name label)
+     ": "
+     (if (some? ms)
+       (format-stop-time ms)
+       "—")
+     (when running?
+       (str " " (i18n/t :download/timer-running)))]))
+
+(defn stop-timer-component []
+  (let [now* (reagent/atom (.now js/Date))
+        timer (atom nil)]
+    (reagent/create-class
+     {:component-did-mount
+      (fn [_]
+        (reset! timer (js/setInterval #(reset! now* (.now js/Date)) 40)))
+      :component-will-unmount
+      (fn [_]
+        (some-> @timer js/clearInterval))
+      :reagent-render
+      (fn []
+        (let [dl @download*
+              finished? (boolean (:download-finished dl))
+              now (if finished?
+                    (or (as-ms (:download-finished-at dl)) @now*)
+                    @now*)
+              total (elapsed-ms (:download-started-at dl)
+                                (when finished? (:download-finished-at dl))
+                                now)
+              timings (or (:api-timings dl) {})]
+          (when (or (:download-started dl) finished?)
+            [:div.download-stop-timer
+             {:style {:margin "0.75em 0"}
+              :aria-live (if finished? "polite" "off")}
+             [:p {:style {:margin-bottom "0.25em"
+                          :font-variant-numeric "tabular-nums"}}
+              [:strong (i18n/t (if finished?
+                                 :download/stop-time
+                                 :download/stop-timer))]
+              " "
+              (if (some? total)
+                (format-stop-time total)
+                "—")]
+             (into [:ul.list-unstyled {:style {:margin-bottom 0}}]
+                   (for [label (timer-api-labels)]
+                     (stop-timer-row label (timing-for timings label) finished? now)))])))})))
+
 (defn clear-export-steps []
   (session/clean-step-views!)
   (let [req {:method :patch
@@ -526,6 +622,7 @@
 (defn downloading-component []
   [:div
    [:h2 (i18n/t :download/downloading-now)]
+   [stop-timer-component]
    [entity-export-line-component]
    [progress-detail-component]
    [logs-component]
@@ -553,6 +650,7 @@
    [:h2 (if (:download-cancelled @download*)
           (i18n/t :download/cancelled)
           (i18n/t :download/finished))]
+   [stop-timer-component]
    [entity-export-line-component]
    [progress-detail-component]
    [logs-component]

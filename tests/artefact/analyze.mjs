@@ -438,9 +438,138 @@ function failedMadekEntries(entries) {
       url: pick(entry, KEY_ALIASES.url) || '',
       ms: pick(entry, KEY_ALIASES.ms),
       server: headers && typeof headers === 'object' ? pick(headers, ['server', ':server']) : null,
+      error: null,
     });
   }
   return failed;
+}
+
+function digitCount(value) {
+  const digits = String(value ?? '').replace(/[^\d]/g, '');
+  if (!digits) return null;
+  const n = Number(digits);
+  return Number.isFinite(n) ? n : null;
+}
+
+function headerContentLength(headers) {
+  if (!headers || typeof headers !== 'object') return null;
+  return digitCount(pick(headers, ['content-length', 'Content-Length', ':content-length']));
+}
+
+function downloadErrorText(stateSnap) {
+  if (stateSnap == null) return null;
+  const download = downloadState(stateSnap);
+  const errors = pick(download, KEY_ALIASES.errors);
+  const fromErrors =
+    errors && typeof errors === 'object' ? pick(errors, KEY_ALIASES.downloadError) : null;
+  const text = fromErrors || pick(download, KEY_ALIASES.downloadError);
+  return text ? String(text) : null;
+}
+
+function parseExpectedReceived(text) {
+  const match = String(text || '').match(
+    /expected:\s*([0-9'’.\s]+);\s*received:\s*([0-9'’.\s]+)/i
+  );
+  if (!match) return null;
+  const expected = digitCount(match[1]);
+  const received = digitCount(match[2]);
+  if (expected == null || received == null) return null;
+  return { expected, received };
+}
+
+function unfinishedMediaFileIds(stateSnap) {
+  if (stateSnap == null) return [];
+  const items = pick(downloadState(stateSnap), KEY_ALIASES.items);
+  if (!items || typeof items !== 'object') return [];
+  const ids = [];
+  const list = Array.isArray(items) ? items : Object.values(items);
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const state = String(pick(item, ['state', ':state']) || '').toLowerCase();
+    if (state === 'passed' || state === 'done') continue;
+    const files = pick(item, ['media-files', ':media-files', 'media_files']);
+    if (!files || typeof files !== 'object') continue;
+    const keys = Array.isArray(files)
+      ? files.map((file) => (file && typeof file === 'object' ? pick(file, ['id', ':id']) : file))
+      : Object.keys(files);
+    for (const id of keys) {
+      if (id) ids.push(String(id));
+    }
+  }
+  return ids;
+}
+
+function failedRequestFromEntry(entry, error) {
+  const headers = pick(entry, KEY_ALIASES.headers);
+  return {
+    method: pick(entry, KEY_ALIASES.method) || 'GET',
+    status: error ? 'ERR' : pick(entry, KEY_ALIASES.status),
+    url: pick(entry, KEY_ALIASES.url) || '',
+    ms: pick(entry, KEY_ALIASES.ms),
+    server: headers && typeof headers === 'object' ? pick(headers, ['server', ':server']) : null,
+    error: error || null,
+  };
+}
+
+function failedDownloadBodyEntries(entries, stateSnap) {
+  const errorText = downloadErrorText(stateSnap);
+  if (!errorText) return [];
+  const sizes = parseExpectedReceived(errorText);
+  const fileIds = unfinishedMediaFileIds(stateSnap);
+  const streams = [];
+  if (Array.isArray(entries)) {
+    for (const entry of entries) {
+      if (!isMadekEntry(entry)) continue;
+      const url = String(pick(entry, KEY_ALIASES.url) || '');
+      if (!/\/data-stream(?:\/|$|\?)/.test(url)) continue;
+      streams.push(entry);
+    }
+  }
+
+  const sizeMatches = sizes
+    ? streams.filter((entry) => headerContentLength(pick(entry, KEY_ALIASES.headers)) === sizes.expected)
+    : [];
+  const idMatches = fileIds.length
+    ? streams.filter((entry) => fileIds.some((id) => String(pick(entry, KEY_ALIASES.url) || '').includes(id)))
+    : [];
+
+  let matched = [];
+  if (sizeMatches.length === 1) {
+    matched = sizeMatches;
+  } else if (sizeMatches.length > 1) {
+    const narrowed = sizeMatches.filter((entry) =>
+      fileIds.some((id) => String(pick(entry, KEY_ALIASES.url) || '').includes(id))
+    );
+    matched = narrowed.length ? narrowed : sizeMatches;
+  } else if (idMatches.length === 1) {
+    matched = idMatches;
+  }
+
+  if (matched.length) {
+    return matched.map((entry) => failedRequestFromEntry(entry, errorText));
+  }
+  return [
+    {
+      method: 'GET',
+      status: 'ERR',
+      url: '',
+      ms: null,
+      server: null,
+      error: errorText,
+    },
+  ];
+}
+
+function mergeFailedRequests(httpFailed, bodyFailed) {
+  const out = [...httpFailed];
+  const seen = new Set(httpFailed.map((entry) => `${entry.method} ${entry.url} ${entry.status}`));
+  for (const entry of bodyFailed) {
+    const key = `${entry.method} ${entry.url} ${entry.status}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(entry);
+  }
+  return out;
 }
 
 function comparePassed(compareSnap) {
@@ -505,7 +634,7 @@ function analyzeConnect(runDir, failures) {
   return result;
 }
 
-function analyzeRoute(route, failures) {
+function analyzeRoute(route, failures, apiMode = 'both') {
   const reasons = [];
   let failedRequests = 0;
   let api2xx = 0;
@@ -513,8 +642,10 @@ function analyzeRoute(route, failures) {
   let compareOk = false;
   let failed = [];
   let window = { start: null, end: null };
+  const bothMode = apiMode === 'both';
 
-  const required = ['resolve.json', 'step1.json', 'state.json', 'performance.json', 'compare.json'];
+  const required = ['resolve.json', 'step1.json', 'state.json', 'performance.json'];
+  if (bothMode) required.push('compare.json');
   for (const name of required) {
     if (!fs.existsSync(path.join(route.dir, name))) {
       reasons.push(`missing ${name}`);
@@ -573,7 +704,10 @@ function analyzeRoute(route, failures) {
       reasons.push('performance.json is not {entries:[]} or a raw array');
     } else {
       window = performanceWindow(entries);
-      failed = failedMadekEntries(entries);
+      failed = mergeFailedRequests(
+        failedMadekEntries(entries),
+        failedDownloadBodyEntries(entries, stateSnap)
+      );
       failedRequests = failed.length;
       for (const entry of entries) {
         if (!isMadekEntry(entry)) continue;
@@ -586,15 +720,22 @@ function analyzeRoute(route, failures) {
       if (failedRequests > 0) {
         reasons.push(`${failedRequests} Madek request(s) failed (ERR, missing, or >= 400)`);
       }
-      if (api2xx === 0) reasons.push('no 2xx /api request');
-      if (apiV2_2xx === 0) reasons.push('no 2xx /api-v2 request');
+      if (apiMode !== 'api-v2' && api2xx === 0) reasons.push('no 2xx /api request');
+      if (apiMode !== 'api' && apiV2_2xx === 0) reasons.push('no 2xx /api-v2 request');
     }
   }
 
-  if (compareSnap !== undefined) {
+  if (perfSnap === undefined) {
+    failed = mergeFailedRequests(failed, failedDownloadBodyEntries([], stateSnap));
+    failedRequests = failed.length;
+  }
+
+  if (bothMode && compareSnap !== undefined) {
     const compare = comparePassed(compareSnap);
     compareOk = compare.ok;
     reasons.push(...compare.reasons);
+  } else if (!bothMode) {
+    compareOk = true;
   }
 
   const pass = reasons.length === 0;
@@ -649,7 +790,7 @@ function formatSummary({ runDir, rel, how, meta, connect, routes, results, failu
   if (meta?.exportOptions) {
     emit(
       lines,
-      `export    recursive=${
+      `export    api=${exportOptions.api || 'both'}  recursive=${
         exportOptions.recursive == null ? 'sets' : Boolean(exportOptions.recursive)
       }  media-files=${Boolean(exportOptions.mediaFiles)}  prefix=${exportOptions.prefix || 'none'}`
     );
@@ -709,15 +850,18 @@ function formatSummary({ runDir, rel, how, meta, connect, routes, results, failu
         emit(lines, '    failed requests:');
         const shown = result.failed.slice(0, 12);
         for (const entry of shown) {
-          const ms = formatDurationMs(Number(entry.ms));
+          const ms = formatDurationMs(
+            entry.ms == null || entry.ms === '' ? null : Number(entry.ms)
+          );
           const server = entry.server ? `  ${entry.server}` : '';
+          const url = displayUrl(entry.url, madekUrl);
           emit(
             lines,
-            `      ${entry.method} ${statusLabel(entry.status)}${ms ? `  ${ms}` : ''}  ${displayUrl(
-              entry.url,
-              madekUrl
-            )}${server}`
+            `      ${entry.method} ${statusLabel(entry.status)}${ms ? `  ${ms}` : ''}${
+              url ? `  ${url}` : ''
+            }${server}`
           );
+          if (entry.error) emit(lines, `        ${clip(entry.error, 140)}`);
         }
         if (result.failed.length > shown.length) {
           emit(lines, `      … ${result.failed.length - shown.length} more`);
@@ -776,7 +920,8 @@ function main(argv) {
     failures.push('no route directories under routes/');
   } else {
     for (const route of routes) {
-      results.push(analyzeRoute(route, failures));
+      const apiMode = meta?.exportOptions?.api || 'both';
+      results.push(analyzeRoute(route, failures, apiMode));
     }
   }
 
