@@ -1,0 +1,90 @@
+/**
+ * Minimal .env loader (KEY=VALUE). Does not override already-set process.env.
+ * Never logs values.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+/**
+ * @param {string} filePath
+ * @returns {Record<string, string>}
+ */
+export function parseEnvFile(filePath) {
+  const out = {};
+  if (!fs.existsSync(filePath)) return out;
+  const text = fs.readFileSync(filePath, 'utf8');
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const stripped = line.startsWith('export ') ? line.slice(7).trim() : line;
+    const eq = stripped.indexOf('=');
+    if (eq <= 0) continue;
+    const key = stripped.slice(0, eq).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+    let value = stripped.slice(eq + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+/**
+ * Load repo-root `.env` into process.env without clobbering existing keys.
+ * @param {string} repoRoot
+ */
+export function loadRepoEnv(repoRoot) {
+  const parsed = parseEnvFile(path.join(repoRoot, '.env'));
+  for (const [key, value] of Object.entries(parsed)) {
+    if (process.env[key] == null || process.env[key] === '') {
+      process.env[key] = value;
+    }
+  }
+}
+
+const SECRET_KEY_RE =
+  /^(api[-_]?token|token|password|passwd|authorization|auth|secret|madek[-_]?token)$/i;
+
+/**
+ * Deep-clone JSON-like data and redact secret fields / token substrings.
+ * @param {unknown} value
+ * @param {string[]} [secrets]
+ * @returns {unknown}
+ */
+export function redactSecrets(value, secrets = []) {
+  const secretList = secrets.filter((s) => typeof s === 'string' && s.length > 0);
+  const walk = (node) => {
+    if (node == null) return node;
+    if (typeof node === 'string') {
+      let s = node;
+      for (const secret of secretList) {
+        if (secret && s.includes(secret)) s = s.split(secret).join('***redacted***');
+      }
+      if (/^(token|basic)\s+\S+/i.test(s)) return '***redacted***';
+      return s;
+    }
+    if (Array.isArray(node)) return node.map(walk);
+    if (typeof node === 'object') {
+      const out = {};
+      for (const [k, v] of Object.entries(node)) {
+        if (SECRET_KEY_RE.test(k)) {
+          out[k] = v == null || v === '' ? v : '***redacted***';
+        } else {
+          out[k] = walk(v);
+        }
+      }
+      return out;
+    }
+    return node;
+  };
+  return walk(value);
+}
+
+export function currentSecrets() {
+  return [process.env.MADEK_TOKEN, process.env.MADEK_JVM_PASSWORD].filter(Boolean);
+}

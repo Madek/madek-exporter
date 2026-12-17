@@ -1,0 +1,17 @@
+# Live Madek entity URLs or paths for artefact tests. One per line.
+# Formats:
+#   /entries/…
+#   /sets/…
+#   speaking URLs (path or full https://…)
+#   full https://…
+# Blank lines and # comments are ignored.
+#
+# Uncomment and replace with entities you can access on MADEK_URL:
+
+# /entries/<uuid>
+# /sets/<uuid>
+# /entries/<speaking-id>
+# /sets/<speaking-id>
+# https://staging.madek.zhdk.ch/entries/<uuid>
+# https://staging.madek.zhdk.ch/sets/<speaking-id>
+

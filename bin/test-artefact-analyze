@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Analyze a captured live artefact run under tmp/artefact-tests/.
+# Usage: ./bin/test-artefact-analyze [run-dir]
+# If run-dir is omitted, the latest directory under tmp/artefact-tests/ is
+# chosen by mtime (lexicographic name as tie-break).
+set -euo pipefail
+
+ROOT="$(cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+cd "$ROOT"
+
+exec "${ROOT}/bin/with-mise" node "${ROOT}/tests/artefact/analyze.mjs" "$@"

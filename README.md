@@ -107,6 +107,25 @@ Run login + default e2e:
 npm test
 ```
 
+### Live artefact tests
+
+Live checks against a real Madek host, using the shipped zip for this OS and architecture. These stay out of `npm test` (live host and secrets).
+
+```zsh
+cp .env.example .env
+```
+
+Fill `MADEK_URL` and `MADEK_TOKEN` in `.env`. Optional: `MADEK_ROUTES_FILE`, `MADEK_DOWNLOAD_TIMEOUT_MS`, `MADEK_ARTEFACT_ZIP`. Put one Madek entity URL or path per line in `tests/artefact/routes.txt` (`/entries/…`, `/sets/…`, speaking URLs, or a full `https://…`). Blank lines and `#` comments are ignored.
+
+The runner uses the local zip in `target/dist/` for this OS and architecture (`Madek-Exporter_Mac-OS-ARM64.zip` on Darwin arm64, `Madek-Exporter_Mac-OS-x64.zip` on Darwin x64, the matching Linux portable zip, or `Madek-Exporter_Windows.zip`). If that zip is missing, `./bin/test-artefact-run` builds it with the local zip script. It unpacks the zip and connects with API mode **both**.
+
+```zsh
+./bin/test-artefact-run
+./bin/test-artefact-analyze
+```
+
+Analysis fails if any captured Madek request failed, or if `/api` or `/api-v2` did not succeed. Results go under `tmp/artefact-tests/`. `./bin/test-artefact-analyze` defaults to the latest run; pass a run directory to check a specific one.
+
 Login coverage (fake API, JVM connect, Playwright UI) mirrors Madek `/api`:
 
 | Credentials | Result |
