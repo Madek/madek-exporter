@@ -29,6 +29,15 @@ const KEY_ALIASES = {
   errors: ['errors', ':errors'],
   kind: ['kind', ':kind'],
   url: ['url', ':url', 'uri', ':uri'],
+  method: ['method', ':method'],
+  ms: ['ms', ':ms'],
+  at: ['at', ':at'],
+  headers: ['headers', ':headers'],
+  title: ['title', ':title'],
+  entity: ['entity', ':entity'],
+  items: ['items', ':items'],
+  counts: ['counts', ':counts'],
+  speakingUrl: ['speaking-url', ':speaking-url', 'speakingUrl', 'speaking_url'],
   finished: [
     'download-finished',
     ':download-finished',
@@ -270,6 +279,170 @@ function compareOkFlag(body) {
   return getField(body, KEY_ALIASES.ok);
 }
 
+function pick(obj, names) {
+  return getField(obj, names);
+}
+
+function clip(text, max = 88) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  if (s.length <= max) return s;
+  return `${s.slice(0, max - 1)}…`;
+}
+
+function formatDurationMs(ms) {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return null;
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const totalSec = Math.round(ms / 1000);
+  const hours = Math.floor(totalSec / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  const seconds = totalSec % 60;
+  if (hours > 0) return `${hours}h ${minutes}m ${seconds}s`;
+  if (minutes > 0) return `${minutes}m ${seconds}s`;
+  return `${seconds}s`;
+}
+
+function parseIsoMs(value) {
+  if (!value) return null;
+  const ms = Date.parse(String(value));
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function elapsedLabel(start, end) {
+  const a = parseIsoMs(start);
+  const b = parseIsoMs(end);
+  if (a == null || b == null || b < a) return null;
+  return formatDurationMs(b - a);
+}
+
+function relPath(absPath) {
+  if (!absPath) return null;
+  const rel = path.relative(ROOT, absPath);
+  return rel && !rel.startsWith('..') ? rel : absPath;
+}
+
+function displayUrl(url, madekUrl) {
+  const raw = String(url || '');
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    if (madekUrl) {
+      const base = new URL(madekUrl);
+      if (parsed.origin === base.origin) {
+        return `${parsed.pathname}${parsed.search}`;
+      }
+    }
+    return raw;
+  } catch {
+    return raw;
+  }
+}
+
+function readOptionalJson(filePath) {
+  if (!fs.existsSync(filePath)) return undefined;
+  return readJson(filePath);
+}
+
+function statusLabel(status) {
+  const parsed = parseHttpStatus(status);
+  if (parsed.kind === 'code') return String(parsed.code);
+  if (parsed.kind === 'err') return 'ERR';
+  if (parsed.kind === 'missing') return 'missing';
+  return parsed.raw || String(status ?? 'missing');
+}
+
+function entityInfo(stateSnap) {
+  if (stateSnap == null) return {};
+  const download = downloadState(stateSnap);
+  const entity = pick(download, KEY_ALIASES.entity);
+  const items = pick(download, KEY_ALIASES.items);
+  const info = {};
+  if (entity && typeof entity === 'object') {
+    info.title = pick(entity, KEY_ALIASES.title) || null;
+    info.type = pick(entity, ['type', ':type']) || null;
+    info.url = pick(entity, KEY_ALIASES.url) || null;
+    info.speakingUrl = pick(entity, KEY_ALIASES.speakingUrl) || null;
+  }
+  if (items && typeof items === 'object') {
+    info.itemCount = Array.isArray(items) ? items.length : Object.keys(items).length;
+  }
+  info.finished = isTruthyFlag(pick(download, KEY_ALIASES.finished));
+  info.recursive = pick(download, ['recursive', ':recursive']);
+  info.skipMediaFiles = pick(download, ['skip_media_files', ':skip_media_files', 'skip-media-files']);
+  info.prefix = pick(download, ['prefix_meta_key', ':prefix_meta_key', 'prefix-meta-key']);
+  return info;
+}
+
+function optionLabel(options, entity) {
+  const recursive =
+    options && options.recursive != null
+      ? Boolean(options.recursive)
+      : entity.recursive;
+  const mediaFiles =
+    options && options.mediaFiles != null
+      ? Boolean(options.mediaFiles)
+      : options && options.skipMediaFiles != null
+        ? !options.skipMediaFiles
+        : entity.skipMediaFiles == null
+          ? null
+          : !entity.skipMediaFiles;
+  const prefix =
+    options && Object.prototype.hasOwnProperty.call(options, 'prefix')
+      ? options.prefix
+      : entity.prefix;
+  const bits = [];
+  if (recursive != null) bits.push(`recursive=${Boolean(recursive)}`);
+  if (mediaFiles != null) bits.push(`media-files=${Boolean(mediaFiles)}`);
+  bits.push(`prefix=${prefix ? prefix : 'none'}`);
+  return bits.join('  ');
+}
+
+function compareCounts(compareSnap) {
+  if (compareSnap === undefined) return null;
+  const { body } = unwrapHttp(compareSnap);
+  const counts = body && typeof body === 'object' ? pick(body, KEY_ALIASES.counts) : null;
+  if (!counts || typeof counts !== 'object') return null;
+  return {
+    api: pick(counts, ['api', ':api']),
+    apiV2: pick(counts, ['api-v2', ':api-v2', 'api_v2']),
+    common: pick(counts, ['common', ':common']),
+    onlyApi: pick(counts, ['only-in-api', ':only-in-api']),
+    onlyApiV2: pick(counts, ['only-in-api-v2', ':only-in-api-v2']),
+    keyMismatch: pick(counts, ['key-mismatch', ':key-mismatch']),
+  };
+}
+
+function performanceWindow(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return { start: null, end: null };
+  let start = null;
+  let end = null;
+  for (const entry of entries) {
+    const at = pick(entry, KEY_ALIASES.at);
+    if (!at) continue;
+    if (start == null || String(at) < String(start)) start = at;
+    if (end == null || String(at) > String(end)) end = at;
+  }
+  return { start, end };
+}
+
+function failedMadekEntries(entries) {
+  if (!Array.isArray(entries)) return [];
+  const failed = [];
+  for (const entry of entries) {
+    if (!isMadekEntry(entry)) continue;
+    const status = pick(entry, KEY_ALIASES.status);
+    if (!madekStatusFailed(status)) continue;
+    const headers = pick(entry, KEY_ALIASES.headers);
+    failed.push({
+      method: pick(entry, KEY_ALIASES.method) || 'GET',
+      status,
+      url: pick(entry, KEY_ALIASES.url) || '',
+      ms: pick(entry, KEY_ALIASES.ms),
+      server: headers && typeof headers === 'object' ? pick(headers, ['server', ':server']) : null,
+    });
+  }
+  return failed;
+}
+
 function comparePassed(compareSnap) {
   const { wrapped, status, body } = unwrapHttp(compareSnap);
   const reasons = [];
@@ -292,42 +465,44 @@ function comparePassed(compareSnap) {
 
 function analyzeConnect(runDir, failures) {
   const file = path.join(runDir, 'connect.json');
+  const result = {
+    pass: false,
+    status: null,
+    availability: null,
+    reasons: [],
+  };
   if (!fs.existsSync(file)) {
+    result.reasons.push('connect.json is missing');
     failures.push('connect.json is missing');
-    console.log('connect  FAIL  missing connect.json');
-    return;
+    return result;
   }
 
   let snapshot;
   try {
     snapshot = readJson(file);
   } catch (err) {
+    result.reasons.push(err.message);
     failures.push(err.message);
-    console.log(`connect  FAIL  ${err.message}`);
-    return;
+    return result;
   }
 
   const { wrapped, status, body } = unwrapHttp(snapshot);
-  const reasons = [];
-  if (wrapped) {
-    if (!is2xx(status)) {
-      reasons.push(`connect HTTP status ${status ?? 'missing'} is not 2xx`);
-    }
+  result.status = status ?? null;
+  if (wrapped && !is2xx(status)) {
+    result.reasons.push(`connect HTTP status ${status ?? 'missing'} is not 2xx`);
   }
-  const availability = availabilityOf(body);
-  if (!isBothAvailability(availability)) {
-    reasons.push(
-      `connect availability is ${availability == null ? 'missing' : JSON.stringify(availability)}, expected both`
+  result.availability = availabilityOf(body) ?? null;
+  if (!isBothAvailability(result.availability)) {
+    result.reasons.push(
+      `connect availability is ${
+        result.availability == null ? 'missing' : JSON.stringify(result.availability)
+      }, expected both`
     );
   }
 
-  if (reasons.length) {
-    failures.push(...reasons);
-    console.log(`connect  FAIL  ${reasons.join('; ')}`);
-  } else {
-    const statusLabel = wrapped ? ` status=${status}` : '';
-    console.log(`connect  PASS${statusLabel} availability=both`);
-  }
+  result.pass = result.reasons.length === 0;
+  if (!result.pass) failures.push(...result.reasons);
+  return result;
 }
 
 function analyzeRoute(route, failures) {
@@ -336,6 +511,8 @@ function analyzeRoute(route, failures) {
   let api2xx = 0;
   let apiV2_2xx = 0;
   let compareOk = false;
+  let failed = [];
+  let window = { start: null, end: null };
 
   const required = ['resolve.json', 'step1.json', 'state.json', 'performance.json', 'compare.json'];
   for (const name of required) {
@@ -349,23 +526,15 @@ function analyzeRoute(route, failures) {
   let stateSnap;
   let perfSnap;
   let compareSnap;
+  let optionsSnap;
 
   try {
-    if (fs.existsSync(path.join(route.dir, 'resolve.json'))) {
-      resolveSnap = readJson(path.join(route.dir, 'resolve.json'));
-    }
-    if (fs.existsSync(path.join(route.dir, 'step1.json'))) {
-      step1Snap = readJson(path.join(route.dir, 'step1.json'));
-    }
-    if (fs.existsSync(path.join(route.dir, 'state.json'))) {
-      stateSnap = readJson(path.join(route.dir, 'state.json'));
-    }
-    if (fs.existsSync(path.join(route.dir, 'performance.json'))) {
-      perfSnap = readJson(path.join(route.dir, 'performance.json'));
-    }
-    if (fs.existsSync(path.join(route.dir, 'compare.json'))) {
-      compareSnap = readJson(path.join(route.dir, 'compare.json'));
-    }
+    resolveSnap = readOptionalJson(path.join(route.dir, 'resolve.json'));
+    step1Snap = readOptionalJson(path.join(route.dir, 'step1.json'));
+    stateSnap = readOptionalJson(path.join(route.dir, 'state.json'));
+    perfSnap = readOptionalJson(path.join(route.dir, 'performance.json'));
+    compareSnap = readOptionalJson(path.join(route.dir, 'compare.json'));
+    optionsSnap = readOptionalJson(path.join(route.dir, 'options.json'));
   } catch (err) {
     reasons.push(err.message);
   }
@@ -383,6 +552,7 @@ function analyzeRoute(route, failures) {
     }
   }
 
+  const entity = entityInfo(stateSnap);
   if (stateSnap !== undefined) {
     const download = downloadState(stateSnap);
     const finished = getField(download, KEY_ALIASES.finished);
@@ -402,10 +572,12 @@ function analyzeRoute(route, failures) {
     if (entries == null) {
       reasons.push('performance.json is not {entries:[]} or a raw array');
     } else {
+      window = performanceWindow(entries);
+      failed = failedMadekEntries(entries);
+      failedRequests = failed.length;
       for (const entry of entries) {
         if (!isMadekEntry(entry)) continue;
         const status = entry == null ? undefined : getField(entry, KEY_ALIASES.status);
-        if (madekStatusFailed(status)) failedRequests += 1;
         if (!is2xx(status)) continue;
         const family = apiFamily(getField(entry, KEY_ALIASES.url));
         if (family === 'v1') api2xx += 1;
@@ -426,17 +598,158 @@ function analyzeRoute(route, failures) {
   }
 
   const pass = reasons.length === 0;
-  const compareLabel = compareOk ? 'ok' : 'fail';
   const hasPerformance = perfSnap !== undefined && performanceEntries(perfSnap) != null;
   const requestClean = hasPerformance && failedRequests === 0;
-  console.log(
-    `${route.name}  ${pass ? 'PASS' : 'FAIL'}  failed=${failedRequests}  api=${api2xx}  api-v2=${apiV2_2xx}  compare=${compareLabel}  requests=${requestClean ? 'ok' : 'fail'}`
-  );
   if (!pass) {
-    for (const reason of reasons) console.log(`  - ${reason}`);
     failures.push(...reasons.map((reason) => `${route.name}: ${reason}`));
   }
-  return { pass, failedRequests, requestClean, hasPerformance };
+  return {
+    name: route.name,
+    pass,
+    reasons,
+    failedRequests,
+    requestClean,
+    hasPerformance,
+    api2xx,
+    apiV2_2xx,
+    compareOk,
+    compareCounts: compareCounts(compareSnap),
+    options: optionsSnap,
+    entity,
+    failed,
+    window,
+    duration: elapsedLabel(window.start, window.end),
+  };
+}
+
+function emit(lines, line = '') {
+  lines.push(line);
+  console.log(line);
+}
+
+function formatSummary({ runDir, rel, how, meta, connect, routes, results, failures }) {
+  const lines = [];
+  const madekUrl = meta?.madekUrl || meta?.['madek-url'] || '';
+  const exportOptions = meta?.exportOptions || {};
+  const passCount = results.filter((result) => result.pass).length;
+  const requestFailures = results.reduce((sum, result) => sum + result.failedRequests, 0);
+  const requestCleanRoutes = results.filter((result) => result.requestClean).length;
+
+  emit(lines, '======== artefact summary ========');
+  emit(lines, `run       ${meta?.runId || path.basename(runDir)}`);
+  emit(lines, `run-dir   ${rel}  (${how})`);
+  if (madekUrl) emit(lines, `host      ${madekUrl}`);
+  const appBits = [];
+  if (meta?.appVersion) appBits.push(meta.appVersion);
+  if (meta?.os || meta?.arch) appBits.push([meta.os, meta.arch].filter(Boolean).join(' '));
+  if (appBits.length) emit(lines, `app       ${appBits.join('   ')}`);
+  if (meta?.zip) emit(lines, `zip       ${relPath(meta.zip)}`);
+  const duration = elapsedLabel(meta?.startedAt, meta?.finishedAt);
+  if (duration) emit(lines, `duration  ${duration}`);
+  if (meta?.exportOptions) {
+    emit(
+      lines,
+      `export    recursive=${
+        exportOptions.recursive == null ? 'sets' : Boolean(exportOptions.recursive)
+      }  media-files=${Boolean(exportOptions.mediaFiles)}  prefix=${exportOptions.prefix || 'none'}`
+    );
+  }
+
+  emit(lines);
+  if (connect.pass) {
+    const statusBit = connect.status != null ? `HTTP ${connect.status}` : 'HTTP ok';
+    emit(lines, `connect   PASS   ${statusBit}   availability=${connect.availability || 'both'}`);
+  } else {
+    emit(lines, `connect   FAIL   ${connect.reasons.join('; ') || 'connect failed'}`);
+  }
+
+  emit(lines);
+  if (routes.length === 0) {
+    emit(lines, 'routes    FAIL   no route directories');
+  } else {
+    for (const result of results) {
+      const title = result.entity.title ? clip(result.entity.title) : result.name;
+      const timeBit = result.duration ? `  ${result.duration}` : '';
+      emit(lines, `${result.name}  ${result.pass ? 'PASS' : 'FAIL'}${timeBit}  ${title}`);
+      const spoken = result.entity.speakingUrl || result.entity.url;
+      if (spoken) emit(lines, `    url      ${displayUrl(spoken, madekUrl)}`);
+      if (
+        result.entity.speakingUrl &&
+        result.entity.url &&
+        result.entity.speakingUrl !== result.entity.url
+      ) {
+        emit(lines, `    uuid     ${displayUrl(result.entity.url, madekUrl)}`);
+      }
+      emit(lines, `    options  ${optionLabel(result.options, result.entity)}`);
+      const exportBits = [];
+      if (result.entity.finished) exportBits.push('finished');
+      else if (result.entity.finished === false) exportBits.push('unfinished');
+      if (result.entity.itemCount != null) exportBits.push(`items=${result.entity.itemCount}`);
+      if (exportBits.length) emit(lines, `    export   ${exportBits.join('  ')}`);
+      emit(
+        lines,
+        `    madek    failed=${result.failedRequests}  api=${result.api2xx}  api-v2=${result.apiV2_2xx}`
+      );
+      const counts = result.compareCounts;
+      if (result.compareOk) {
+        const compareBits = ['ok'];
+        if (counts) {
+          if (counts.api != null) compareBits.push(`api-files=${counts.api}`);
+          if (counts.apiV2 != null) compareBits.push(`api-v2-files=${counts.apiV2}`);
+          if (counts.common != null) compareBits.push(`common=${counts.common}`);
+          if (counts.onlyApi != null) compareBits.push(`only-api=${counts.onlyApi}`);
+          if (counts.onlyApiV2 != null) compareBits.push(`only-api-v2=${counts.onlyApiV2}`);
+          if (counts.keyMismatch != null) compareBits.push(`key-mismatch=${counts.keyMismatch}`);
+        }
+        emit(lines, `    compare  ${compareBits.join('  ')}`);
+      } else {
+        emit(lines, '    compare  fail');
+      }
+      if (result.failed.length) {
+        emit(lines, '    failed requests:');
+        const shown = result.failed.slice(0, 12);
+        for (const entry of shown) {
+          const ms = formatDurationMs(Number(entry.ms));
+          const server = entry.server ? `  ${entry.server}` : '';
+          emit(
+            lines,
+            `      ${entry.method} ${statusLabel(entry.status)}${ms ? `  ${ms}` : ''}  ${displayUrl(
+              entry.url,
+              madekUrl
+            )}${server}`
+          );
+        }
+        if (result.failed.length > shown.length) {
+          emit(lines, `      … ${result.failed.length - shown.length} more`);
+        }
+      }
+      if (!result.pass) {
+        for (const reason of result.reasons) emit(lines, `    - ${reason}`);
+      }
+    }
+  }
+
+  emit(lines);
+  emit(lines, '======== result ========');
+  emit(lines, `routes    ${passCount}/${results.length} PASS`);
+  const requestOverview =
+    results.length > 0 && requestCleanRoutes === results.length && requestFailures === 0
+      ? `all ${results.length} routes ran without request-failure`
+      : `${requestCleanRoutes}/${results.length} routes ran without request-failure (${requestFailures} failed Madek request(s))`;
+  emit(lines, `requests  ${requestOverview}`);
+  if (failures.length === 0) {
+    emit(lines, 'PASS');
+  } else {
+    emit(lines, 'FAIL');
+    for (const failure of failures) emit(lines, `  - ${failure}`);
+  }
+
+  try {
+    fs.writeFileSync(path.join(runDir, 'summary.txt'), `${lines.join('\n')}\n`, 'utf8');
+  } catch {
+    /* summary file is optional */
+  }
+  return failures.length === 0;
 }
 
 function main(argv) {
@@ -446,37 +759,38 @@ function main(argv) {
   const runDir = resolveRunDir(argv[0]);
   const rel = path.relative(ROOT, runDir) || runDir;
   const how = argv[0] ? 'argument' : 'latest by mtime';
-  console.log(`run-dir  ${rel}  (${how})`);
+
+  let meta = {};
+  try {
+    const loaded = readOptionalJson(path.join(runDir, 'meta.json'));
+    if (loaded && typeof loaded === 'object') meta = loaded;
+  } catch {
+    meta = {};
+  }
 
   const failures = [];
-  analyzeConnect(runDir, failures);
-
+  const connect = analyzeConnect(runDir, failures);
   const routes = listRouteDirs(runDir);
-  let requestCleanRoutes = 0;
-  let requestFailures = 0;
+  const results = [];
   if (routes.length === 0) {
     failures.push('no route directories under routes/');
-    console.log('routes  FAIL  no route directories');
   } else {
     for (const route of routes) {
-      const result = analyzeRoute(route, failures);
-      requestFailures += result.failedRequests;
-      if (result.requestClean) requestCleanRoutes += 1;
+      results.push(analyzeRoute(route, failures));
     }
   }
 
-  const requestOverview =
-    routes.length > 0 && requestCleanRoutes === routes.length && requestFailures === 0
-      ? `all ${routes.length} routes ran without request-failure`
-      : `${requestCleanRoutes}/${routes.length} routes ran without request-failure (${requestFailures} failed Madek request(s))`;
-  console.log(`overview  ${requestOverview}`);
-
-  if (failures.length === 0) {
-    console.log('PASS');
-    process.exit(0);
-  }
-  console.log('FAIL');
-  process.exit(1);
+  const ok = formatSummary({
+    runDir,
+    rel,
+    how,
+    meta,
+    connect,
+    routes,
+    results,
+    failures,
+  });
+  process.exit(ok ? 0 : 1);
 }
 
 main(process.argv.slice(2));

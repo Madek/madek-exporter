@@ -132,7 +132,7 @@ The runner uses the local zip in `target/dist/` for this OS and architecture (`M
 ./bin/test-artefact-analyze
 ```
 
-At the end of `./bin/test-artefact-run`, the same check runs automatically and prints an overview of whether every route finished without a Madek request failure. Analysis fails if any captured Madek request failed, or if `/api` or `/api-v2` did not succeed. Results go under `tmp/artefact-tests/`. `./bin/test-artefact-analyze` defaults to the latest run; pass a run directory to check a specific one.
+At the end of `./bin/test-artefact-run`, the same check runs automatically and prints a summary: host, zip, duration, connect, then each route with title, URL, export options, timing, `/api` and `/api-v2` 2xx counts, compare counts, and every failed Madek request. The run fails if capture failed, any captured Madek request failed, or `/api` or `/api-v2` did not succeed. The same text is written to `summary.txt` in the run directory. Results go under `tmp/artefact-tests/`. `./bin/test-artefact-analyze` defaults to the latest run; pass a run directory to check a specific one.
 
 Login coverage (fake API, JVM connect, Playwright UI) mirrors Madek `/api`:
 

@@ -321,7 +321,30 @@ if [[ -n "$APP_VERSION" ]]; then
 fi
 
 log "Playwright driver tests/artefact/run.mjs (JVM port ${JVM_PORT})"
+set +e
 run_node "${ROOT}/tests/artefact/run.mjs"
+capture_status=$?
+set -e
 
-log "OK ${RUN_DIR}"
+echo >&2
+if [[ -d "$RUN_DIR" ]]; then
+  set +e
+  "${ROOT}/bin/test-artefact-analyze" "$RUN_DIR"
+  analyze_status=$?
+  set -e
+else
+  log "ERROR: run directory missing after capture: ${RUN_DIR}"
+  analyze_status=1
+fi
+
 echo "$RUN_DIR"
+if [[ "$capture_status" -ne 0 ]]; then
+  log "capture failed with status ${capture_status}"
+  exit "$capture_status"
+fi
+if [[ "$analyze_status" -ne 0 ]]; then
+  log "FAIL ${RUN_DIR}"
+  exit "$analyze_status"
+fi
+log "OK ${RUN_DIR}"
+exit 0

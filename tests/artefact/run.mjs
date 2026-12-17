@@ -225,6 +225,22 @@ function isSetRoute(routeUrl) {
   }
 }
 
+const UUID_ENTITY_PATH_RE =
+  /^\/(sets|entries)\/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function isUuidEntityUrl(entityUrl) {
+  try {
+    const pathname = new URL(entityUrl).pathname.replace(/\/+$/, '') || '/';
+    return UUID_ENTITY_PATH_RE.test(pathname);
+  } catch {
+    return UUID_ENTITY_PATH_RE.test(String(entityUrl).replace(/\/+$/, ''));
+  }
+}
+
+function skippedResolve(entityUrl) {
+  return { status: 200, body: { skipped: true, url: entityUrl }, ok: true };
+}
+
 function requireEnv(name) {
   const v = process.env[name];
   if (v == null || String(v).trim() === '') {
@@ -271,6 +287,20 @@ function waitForJvmResponse(page, { method, pathRe, timeoutMs }) {
     },
     { timeout: timeoutMs }
   );
+}
+
+function waitForResolveUrl(page) {
+  // Playwright waitForResponse only matches responses that finish after this
+  // call. Register it before the URL is filled so the 350ms speaking-URL
+  // debounce cannot complete first.
+  return page
+    .waitForResponse(
+      (r) =>
+        /\/download\/resolve-url$/.test(jvmPathname(r.url())) &&
+        r.request().method() === 'POST',
+      { timeout: UI_STEP_MS }
+    )
+    .catch(() => null);
 }
 
 function appendElectronLog(logFile, chunk) {
@@ -604,18 +634,14 @@ async function runExportWizardUi(
   { entityUrl, targetDir, routeDir, recursive, mediaFiles, prefix, timeoutMs }
 ) {
   const urlInput = page.locator('section.pre-download-check input[type="url"]');
+  // UUID URLs never POST /download/resolve-url. Waiting after Step 2 used to
+  // idle for the full UI_STEP_MS timeout on those routes, and on speaking
+  // URLs whose resolve response had already finished.
+  const resolveWait = isUuidEntityUrl(entityUrl) ? null : waitForResolveUrl(page);
   await urlInput.fill('');
   await urlInput.fill(entityUrl);
   await page.locator('#target-directory').fill(targetDir);
 
-  const resolveWait = page
-    .waitForResponse(
-      (r) =>
-        /\/download\/resolve-url$/.test(jvmPathname(r.url())) &&
-        r.request().method() === 'POST',
-      { timeout: UI_STEP_MS }
-    )
-    .catch(() => null);
   const step1Wait = waitForJvmResponse(page, {
     method: 'POST',
     pathRe: /^\/download\/step1$/,
@@ -637,9 +663,11 @@ async function runExportWizardUi(
   await continueStep2.click();
   await page.getByRole('heading', { name: /Step 2/i }).waitFor({ timeout: UI_STEP_MS });
 
-  const resolveHttp = (await resolveWait)
-    ? await parsePlaywrightResponse(await resolveWait)
-    : { status: 200, body: { skipped: true, url: entityUrl }, ok: true };
+  let resolveHttp = skippedResolve(entityUrl);
+  if (resolveWait) {
+    const resolveRes = await resolveWait;
+    if (resolveRes) resolveHttp = await parsePlaywrightResponse(resolveRes);
+  }
   const step1Res = await parsePlaywrightResponse(await step1Wait);
 
   await selectExportPrefix(page, prefix);
