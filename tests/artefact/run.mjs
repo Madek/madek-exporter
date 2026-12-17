@@ -50,6 +50,44 @@ function log(msg) {
   process.stderr.write(`[artefact-run] ${msg}\n`);
 }
 
+let pauseRequested = false;
+let pauseRunDir = null;
+
+function requestPause(reason) {
+  if (pauseRequested) return;
+  pauseRequested = true;
+  log(reason || 'capture paused');
+}
+
+function pauseFilePath() {
+  return pauseRunDir ? path.join(pauseRunDir, 'pause-capture') : null;
+}
+
+function isPauseRequested() {
+  if (pauseRequested) return true;
+  const file = pauseFilePath();
+  if (file && fs.existsSync(file)) {
+    requestPause('capture paused');
+    return true;
+  }
+  return false;
+}
+
+function throwIfPaused() {
+  if (isPauseRequested()) {
+    const err = new Error('capture paused');
+    err.code = 'ARTEFACT_PAUSED';
+    throw err;
+  }
+}
+
+function installPauseHandlers() {
+  const onSignal = (signal) => requestPause(`received ${signal}; pausing capture`);
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
+  process.on('SIGUSR1', onSignal);
+}
+
 function isoNow() {
   return new Date().toISOString();
 }
@@ -304,14 +342,43 @@ function jvmPathname(url) {
   }
 }
 
-function waitForJvmResponse(page, { method, pathRe, timeoutMs }) {
-  return page.waitForResponse(
+function waitForPause(timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const deadline = Date.now() + timeoutMs;
+    const tick = () => {
+      if (isPauseRequested()) {
+        const err = new Error('capture paused');
+        err.code = 'ARTEFACT_PAUSED';
+        reject(err);
+        return;
+      }
+      if (Date.now() >= deadline) {
+        resolve('timeout');
+        return;
+      }
+      setTimeout(tick, 150);
+    };
+    tick();
+  });
+}
+
+function waitForJvmResponse(page, { method, pathRe, timeoutMs, ignorePause = false }) {
+  const responseWait = page.waitForResponse(
     (r) => {
       const p = jvmPathname(r.url());
       return pathRe.test(p) && r.request().method() === method;
     },
     { timeout: timeoutMs }
   );
+  responseWait.catch(() => {});
+  if (ignorePause) return responseWait;
+  return Promise.race([responseWait, waitForPause(timeoutMs)]).then((value) => {
+    if (value === 'timeout') {
+      throwIfPaused();
+      throw new Error(`JVM ${method} ${pathRe} timed out after ${timeoutMs}ms`);
+    }
+    return value;
+  });
 }
 
 function waitForResolveUrl(page) {
@@ -652,7 +719,11 @@ async function pauseOnConfigView(page, { routeDir, recursive, mediaFiles, prefix
     `step 3 config recursive=${Boolean(recursive)} media-files=${Boolean(mediaFiles)} prefix=${prefix || 'none'}; pause ${pauseMs}ms`
   );
   if (pauseMs > 0) {
-    await new Promise((resolve) => setTimeout(resolve, pauseMs));
+    const deadline = Date.now() + pauseMs;
+    while (Date.now() < deadline) {
+      throwIfPaused();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
   }
 }
 
@@ -678,6 +749,7 @@ async function runExportWizardUi(
   const resolveError = page.getByText(/Resolve failed:/i);
   const continueDeadline = Date.now() + UI_STEP_MS;
   while (Date.now() < continueDeadline) {
+    throwIfPaused();
     if (await resolveError.isVisible().catch(() => false)) {
       throw new Error((await resolveError.innerText()).trim());
     }
@@ -696,6 +768,8 @@ async function runExportWizardUi(
     if (resolveRes) resolveHttp = await parsePlaywrightResponse(resolveRes);
   }
   const step1Res = await parsePlaywrightResponse(await step1Wait);
+  writeJson(path.join(routeDir, 'resolve.json'), httpResult(resolveHttp), fs);
+  writeJson(path.join(routeDir, 'step1.json'), httpResult(step1Res), fs);
 
   await selectExportPrefix(page, prefix);
 
@@ -737,11 +811,18 @@ async function runExportWizardUi(
   await page.getByRole('button', { name: /Start Download\/Export!/i }).click();
   const startRes = await parsePlaywrightResponse(await downloadWait);
 
-  await page.getByRole('heading', { name: /Download \/ Export Finished/i }).waitFor({
-    timeout: timeoutMs,
+  const finishedHeading = page.getByRole('heading', {
+    name: /Download \/ Export Finished/i,
   });
-
-  return { resolveHttp, step1Res, startRes };
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await finishedHeading.isVisible().catch(() => false)) {
+      return { resolveHttp, step1Res, startRes };
+    }
+    throwIfPaused();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error(`Download / Export Finished not visible after ${timeoutMs}ms`);
 }
 
 async function checkDataViaUi(page) {
@@ -751,19 +832,55 @@ async function checkDataViaUi(page) {
     method: 'POST',
     pathRe: /^\/download\/compare$/,
     timeoutMs: 60_000,
+    ignorePause: true,
   });
   await button.click();
   return parsePlaywrightResponse(await compareWait);
 }
 
+async function captureCompare({ page, client, routeDir }) {
+  try {
+    const compareRes = await checkDataViaUi(page);
+    writeJson(path.join(routeDir, 'compare.json'), httpResult(compareRes), fs);
+    return compareRes;
+  } catch (err) {
+    const compareRes = await client.request('/download/compare', { method: 'POST' });
+    writeJson(path.join(routeDir, 'compare.json'), httpResult(compareRes), fs);
+    if (!compareRes.ok) {
+      throw err;
+    }
+    return compareRes;
+  }
+}
+
 async function waitUntil(predicate, timeoutMs, label) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    throwIfPaused();
     const value = predicate();
     if (value) return value;
     await new Promise((r) => setTimeout(r, 150));
   }
   throw new Error(`${label} timed out after ${timeoutMs}ms`);
+}
+
+async function snapshotRouteProgress({ client, sente, routeDir }) {
+  try {
+    writeJson(path.join(routeDir, 'state.json'), downloadSnapshot(sente?.getDb()), fs);
+  } catch {
+    /* ignore */
+  }
+  if (!client) return;
+  try {
+    const perfRes = await client.request('/debug/performance', { method: 'GET' });
+    const perfBody =
+      perfRes.body && typeof perfRes.body === 'object'
+        ? perfRes.body
+        : { status: perfRes.status, body: perfRes.body };
+    writeJson(path.join(routeDir, 'performance.json'), perfBody, fs);
+  } catch {
+    /* JVM may already be gone */
+  }
 }
 
 function jvmListening(port) {
@@ -788,6 +905,7 @@ async function waitForBashVerdict(runDir) {
 }
 
 async function main() {
+  installPauseHandlers();
   loadRepoEnv(repoRoot);
 
   const madekUrl = requireEnv('MADEK_URL').replace(/\/+$/, '');
@@ -798,6 +916,7 @@ async function main() {
   }
   const password = process.env.MADEK_JVM_PASSWORD || 'secret';
   const runDir = path.resolve(requireEnv('ARTEFACT_RUN_DIR'));
+  pauseRunDir = runDir;
   const appBin = path.resolve(requireEnv('ARTEFACT_APP_BIN'));
   const userDataDir = path.resolve(
     process.env.MADEK_USER_DATA_DIR || path.join(runDir, 'user-data')
@@ -926,6 +1045,7 @@ async function main() {
       };
 
       try {
+        throwIfPaused();
         if (i > 0) {
           await backToStep1(page);
         }
@@ -944,8 +1064,6 @@ async function main() {
           prefix: options.prefix,
           timeoutMs,
         });
-        writeJson(path.join(routeDir, 'resolve.json'), httpResult(resolveHttp), fs);
-        writeJson(path.join(routeDir, 'step1.json'), httpResult(step1Res), fs);
         if (!resolveHttp.ok) failRoute(`resolve-url HTTP ${resolveHttp.status}`);
         if (!step1Res.ok && !routeFailed) failRoute(`step1 HTTP ${step1Res.status}`);
         if (startRes.status !== 202 && !routeFailed) {
@@ -992,22 +1110,24 @@ async function main() {
         }
 
         if (exportDefaults.api === 'both') {
-          const compareRes = await checkDataViaUi(page);
-          writeJson(path.join(routeDir, 'compare.json'), httpResult(compareRes), fs);
+          const compareRes = await captureCompare({ page, client, routeDir });
           if (!compareRes.ok && !routeFailed) {
             failRoute(`UI Check data HTTP ${compareRes.status}`);
           }
         }
       } catch (err) {
         failRoute(err.message || String(err));
-        try {
-          writeJson(
-            path.join(routeDir, 'state.json'),
-            downloadSnapshot(sente?.getDb()),
-            fs
-          );
-        } catch {
-          /* ignore */
+        await snapshotRouteProgress({ client, sente, routeDir });
+        if (
+          exportDefaults.api === 'both' &&
+          downloadFinished(sente?.getDb()) &&
+          !fs.existsSync(path.join(routeDir, 'compare.json'))
+        ) {
+          try {
+            await captureCompare({ page, client, routeDir });
+          } catch {
+            /* analyze reports missing compare.json if both UI and JVM compare fail */
+          }
         }
         await page
           .screenshot({
@@ -1015,7 +1135,9 @@ async function main() {
             fullPage: true,
           })
           .catch(() => {});
+        if (isPauseRequested()) break;
       }
+      if (isPauseRequested()) break;
     }
   } catch (err) {
     failed = true;
@@ -1036,6 +1158,10 @@ async function main() {
     } catch {
       /* ignore */
     }
+    if (isPauseRequested()) {
+      failed = true;
+      if (!failures.length) failures.push('capture paused');
+    }
     meta.finishedAt = isoNow();
     writeJson(metaPath, meta, fs);
     redactRunDir(runDir);
@@ -1043,16 +1169,16 @@ async function main() {
   }
 
   // Bash runs analyze next. Keep Playwright attached until that verdict so a
-  // failed run can leave the packaged app and JVM open for Debug inspection.
+  // failed or paused run can leave the packaged app and JVM open for Debug inspection.
   const verdict = await waitForBashVerdict(runDir);
   if (verdict === 'keep' && app) {
-    log(
-      `left packaged app open for inspection; JVM 127.0.0.1:${port}; user-data ${userDataDir}`
-    );
     while (await jvmListening(port)) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
-  } else if (app) {
+    process.exitCode = failed || thrown || isPauseRequested() ? 1 : 0;
+    return;
+  }
+  if (app) {
     await closePackagedApp(app, client);
   } else {
     await client.request('/shutdown', { method: 'POST' }).catch(() => {});

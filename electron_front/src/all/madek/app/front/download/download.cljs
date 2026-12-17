@@ -341,18 +341,27 @@
     :api-v2 [:api-v2]
     [:api]))
 
+(defn- stop-timer-line
+  ([label time-text]
+   (stop-timer-line label time-text false))
+  ([label time-text running?]
+   [:div.stop-timer-row
+    [:span.stop-timer-label label " "]
+    [:span.stop-timer-value
+     time-text
+     (when running?
+       (str " " (i18n/t :download/timer-running)))]]))
+
 (defn- stop-timer-row [label timing finished? now]
   (let [ms (api-timing-ms timing finished? now)
         running? (and timing (not finished?) (timing-field timing :running))]
     ^{:key (name label)}
-    [:li {:style {:font-variant-numeric "tabular-nums"}}
-     (name label)
-     ": "
+    [stop-timer-line
+     (str (name label) ":")
      (if (some? ms)
        (format-stop-time ms)
        "—")
-     (when running?
-       (str " " (i18n/t :download/timer-running)))]))
+     running?]))
 
 (defn stop-timer-component []
   (let [now* (reagent/atom (.now js/Date))
@@ -377,20 +386,16 @@
               timings (or (:api-timings dl) {})]
           (when (or (:download-started dl) finished?)
             [:div.download-stop-timer
-             {:style {:margin "0.75em 0"}
-              :aria-live (if finished? "polite" "off")}
-             [:p {:style {:margin-bottom "0.25em"
-                          :font-variant-numeric "tabular-nums"}}
+             {:aria-live (if finished? "polite" "off")}
+             [stop-timer-line
               [:strong (i18n/t (if finished?
                                  :download/stop-time
                                  :download/stop-timer))]
-              " "
               (if (some? total)
                 (format-stop-time total)
                 "—")]
-             (into [:ul.list-unstyled {:style {:margin-bottom 0}}]
-                   (for [label (timer-api-labels)]
-                     (stop-timer-row label (timing-for timings label) finished? now)))])))})))
+             (for [label (timer-api-labels)]
+               (stop-timer-row label (timing-for timings label) finished? now))])))})))
 
 (defn clear-export-steps []
   (session/clean-step-views!)

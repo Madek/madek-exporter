@@ -267,6 +267,14 @@ JVM_PASSWORD="${MADEK_JVM_PASSWORD:-$(run_node -e "process.stdout.write(require(
 APP_PID=""
 DRIVER_PID=""
 KEEP_APP=0
+INTERRUPTED=0
+on_signal() {
+  if [[ "$INTERRUPTED" -ge 1 ]]; then
+    INTERRUPTED=2
+  else
+    INTERRUPTED=1
+  fi
+}
 cleanup() {
   local status=$?
   if [[ "$KEEP_APP" -eq 1 ]]; then
@@ -311,7 +319,8 @@ cleanup() {
   fi
   return "$status"
 }
-trap cleanup EXIT INT TERM
+trap on_signal INT TERM
+trap cleanup EXIT
 
 export MADEK_E2E=1
 export MADEK_JVM_PORT="$JVM_PORT"
@@ -336,11 +345,29 @@ fi
 
 log "Playwright driver tests/artefact/run.mjs (JVM port ${JVM_PORT})"
 set +e
-run_node "${ROOT}/tests/artefact/run.mjs" &
+# New session: Ctrl+C hits this script, not Electron, so a pause can keep the app.
+perl -MPOSIX=setsid -e 'setsid() or die "setsid: $!"; exec @ARGV or die "exec: $!"' -- \
+  "${ROOT}/bin/with-mise" node "${ROOT}/tests/artefact/run.mjs" &
 DRIVER_PID=$!
 capture_status=1
 status_file="${RUN_DIR}/capture-status"
+pause_file="${RUN_DIR}/pause-capture"
+pause_wait_deadline=0
 while [[ ! -f "$status_file" ]]; do
+  if [[ "$INTERRUPTED" -ge 1 ]]; then
+    printf '1\n' >"$pause_file"
+    if [[ -n "${DRIVER_PID}" ]]; then
+      kill -USR1 "$DRIVER_PID" >/dev/null 2>&1 || true
+    fi
+    if [[ "$pause_wait_deadline" -eq 0 ]]; then
+      log "interrupted; pausing capture"
+      pause_wait_deadline=$((SECONDS + 20))
+    fi
+    if [[ "$INTERRUPTED" -ge 2 || "$SECONDS" -ge "$pause_wait_deadline" ]]; then
+      log "pause wait ended; analyzing captured files"
+      break
+    fi
+  fi
   if ! kill -0 "$DRIVER_PID" >/dev/null 2>&1; then
     wait "$DRIVER_PID"
     capture_status=$?
@@ -351,13 +378,16 @@ done
 if [[ -f "$status_file" ]]; then
   capture_status="$(tr -d '[:space:]' < "$status_file")"
   [[ "$capture_status" =~ ^[0-9]+$ ]] || capture_status=1
+elif [[ "$INTERRUPTED" -ge 1 ]]; then
+  capture_status=1
 fi
 set -e
 
 echo >&2
 if [[ -d "$RUN_DIR" ]]; then
   set +e
-  "${ROOT}/bin/test-artefact-analyze" "$RUN_DIR"
+  # Analyze still writes summary.txt; the run prints that summary last.
+  "${ROOT}/bin/test-artefact-analyze" "$RUN_DIR" >/dev/null
   analyze_status=$?
   set -e
 else
@@ -365,13 +395,21 @@ else
   analyze_status=1
 fi
 
-echo "$RUN_DIR"
-if [[ "$capture_status" -eq 0 && "$analyze_status" -eq 0 ]]; then
+print_summary() {
+  if [[ -f "${RUN_DIR}/summary.txt" ]]; then
+    echo >&2
+    cat "${RUN_DIR}/summary.txt" >&2
+  fi
+}
+
+if [[ "$capture_status" -eq 0 && "$analyze_status" -eq 0 && "$INTERRUPTED" -eq 0 ]]; then
   printf 'close\n' >"${RUN_DIR}/close-app"
   set +e
   wait "$DRIVER_PID"
   set -e
+  echo "$RUN_DIR"
   log "OK ${RUN_DIR}"
+  print_summary
   exit 0
 fi
 
@@ -381,15 +419,25 @@ printf 'keep\n' >"${RUN_DIR}/keep-app"
 if [[ -n "${DRIVER_PID}" ]]; then
   disown "$DRIVER_PID" 2>/dev/null || true
 fi
+echo "$RUN_DIR"
 if kill -0 "${DRIVER_PID}" >/dev/null 2>&1; then
-  log "left packaged app open for inspection; JVM 127.0.0.1:${JVM_PORT}"
+  log "paused; left packaged app open for inspection; JVM 127.0.0.1:${JVM_PORT}"
   log "user-data ${USER_DATA_DIR}"
 else
   log "capture driver already exited; packaged app may already be stopped"
 fi
-if [[ "$capture_status" -ne 0 ]]; then
+if [[ "$INTERRUPTED" -ge 1 ]]; then
+  log "capture paused with status ${capture_status}"
+elif [[ "$capture_status" -ne 0 ]]; then
   log "capture failed with status ${capture_status}"
+else
+  log "FAIL ${RUN_DIR}"
+fi
+print_summary
+if [[ "$INTERRUPTED" -ge 1 ]]; then
+  exit 130
+fi
+if [[ "$capture_status" -ne 0 ]]; then
   exit "$capture_status"
 fi
-log "FAIL ${RUN_DIR}"
 exit "$analyze_status"

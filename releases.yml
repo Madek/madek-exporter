@@ -1,3 +1,32 @@
+####### 0.11.6 ######################################################################
+
+- version_major: 0
+  version_minor: 11
+  version_patch: 6
+  version_pre: 
+  version_build: NULL
+  name: NULL
+
+  description: |
+
+    Fixes and Features
+    ------------------
+
+    * Download view: stop timer shows export duration as `mm:ss.hh sec`, with separate `api` and `api-v2` times when those APIs run.
+    * Resume truncated Madek media-file and preview downloads: keep the bytes already written and continue with HTTP `Range: bytes=<written>-` on `/api` and `/api-v2`. A `206` appends; a `200` restarts the file. Up to five resume attempts after a short body or stream I/O error.
+    * Speaking/custom URLs: prefer the Madek API (`/api-v2/custom_urls/:slug`, then `/api/media-entries/:slug` or `/api/collections/:slug`) and fall back to HTML (`og:url` / React show props).
+    * Live artefact tests (`./bin/test-artefact-run`) drive the packaged zip UI against a real Madek host. `MADEK_EXPORT_API` selects `api`, `api-v2`, or `both` (default `both`). A failed run, or Ctrl+C, pauses capture and leaves the packaged app and JVM open so download details remain inspectable.
+    * Live artefact analysis treats truncated file downloads as failed requests even when the HTTP status was 200, prints a full run summary last, and writes `summary.txt`.
+    * i18n: download stop-timer strings for DE/EN; update FR/IT/ES/ZH.
+    * Tests: live artefact run/analyze against the local OS zip; Playwright export e2e asserts the stop timer; speaking-URL resolve prefers API `custom_urls` then HTML fallback.
+
+    Notes
+    -----
+
+    * Same packaging, toolchain, and platform notes as 0.11.5.
+    * Rebuild the Electron front and JVM after pulling (`bin/build-electron-prod`, `bin/build-jvm-main-prod`) for the download stop timer, speaking-URL resolve, and data-stream Range resume changes.
+    * Live artefact tests stay out of `npm test` (live host and secrets). Copy `.env.example` and set `MADEK_URL` / `MADEK_TOKEN` locally.
+
 ####### 0.11.5 ######################################################################
 
 - version_major: 0

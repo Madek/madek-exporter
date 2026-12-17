@@ -15,7 +15,8 @@
    [madek.exporter.utils :as utils :refer [deep-merge presence]])
 
   (:import
-   [java.io File InputStream OutputStream]))
+   [java.io File FileOutputStream IOException InputStream OutputStream]
+   [java.lang InterruptedException]))
 ;### title and prefix #########################################################
 
 (defn get-prefix [prefix-meta-key media-resource]
@@ -62,59 +63,250 @@
 
 (def ^:private ensure-not-cancelled! control/ensure-not-cancelled!)
 
+(def ^:private stream-resume-retries
+  "Resume attempts after a truncated data-stream body."
+  5)
+
+(def ^:private stream-resume-backoff-ms 200)
+
+(defn- header-ci [headers header-name]
+  (when (map? headers)
+    (or (get headers header-name)
+        (get headers (string/lower-case header-name))
+        (some (fn [[k v]]
+                (when (and (string? k)
+                           (= (string/lower-case k)
+                              (string/lower-case header-name)))
+                  v))
+              headers))))
+
 (defn- header-content-length [response]
-  (let [h (or (:headers response) {})
-        raw (or (get h "Content-Length")
-                (get h "content-length")
-                (get h "Content-length"))]
-    (when raw
+  (when-let [raw (header-ci (:headers response) "content-length")]
+    (try
+      (Long/parseLong (str raw))
+      (catch Exception _ nil))))
+
+(defn- header-content-range-total [response]
+  (when-let [raw (header-ci (:headers response) "content-range")]
+    (when-let [[_ total] (re-find #"/(\d+)\s*$" (str raw))]
       (try
-        (Long/parseLong (str raw))
+        (Long/parseLong total)
         (catch Exception _ nil)))))
 
+(defn- cancelled-error? [e]
+  (or (= :download-cancelled (:type (ex-data e)))
+      (control/cancel-requested?)))
+
+(defn- interrupt-error? [e]
+  (loop [x e]
+    (cond
+      (nil? x) false
+      (instance? InterruptedException x) true
+      (instance? java.io.InterruptedIOException x) true
+      :else (recur (.getCause x)))))
+
+(defn- retryable-stream-error? [e]
+  (and (not (cancelled-error? e))
+       (not (interrupt-error? e))
+       (loop [x e]
+         (cond
+           (nil? x) false
+           (instance? IOException x) true
+           :else (recur (.getCause x))))))
+
+(defn- close-stream-body! [response]
+  (when (instance? InputStream (:body response))
+    (try
+      (.close ^InputStream (:body response))
+      (catch Exception _))))
+
+(defn stream-mod-conn-opts
+  "ROA `:mod-conn-opts` for a data-stream GET. Merges `extra-headers` (Range)."
+  [extra-headers]
+  (fn [opts]
+    (cond-> (assoc opts :as :stream)
+      (seq extra-headers)
+      (update :headers merge extra-headers))))
+
+(defn- roa-data-stream
+  [resource extra-headers]
+  (-> resource
+      (roa/relation :data-stream)
+      (roa/get {} :mod-conn-opts (stream-mod-conn-opts extra-headers))))
+
 (defn- copy-counting!
-  "Copy in to out. When content-length is known, call on-progress with
-  [bytes-read total] at most every 5% or 250ms. Checks cancel each buffer read."
-  [^InputStream in ^OutputStream out content-length on-progress]
+  "Copy `in` to `out`. Returns `{:copied n :truncated? bool :error ex}`.
+  Cancel and interrupt are rethrown. IO errors and a short Content-Length
+  body keep the bytes already written. Progress is absolute file bytes."
+  [^InputStream in ^OutputStream out expected-this-copy file-total on-progress start-n]
   (let [buf (byte-array 8192)
         last-report (atom {:t 0 :pct -1})
         report! (fn [n]
-                  (when (and on-progress content-length (pos? content-length))
+                  (when (and on-progress file-total (pos? file-total))
                     (let [now (System/currentTimeMillis)
-                          file-pct (int (* 100 (/ (double n) content-length)))
+                          file-pct (int (* 100 (/ (double n) file-total)))
                           prev @last-report]
                       (when (or (>= (- now (:t prev)) 250)
                                 (>= (- file-pct (:pct prev)) 5)
-                                (>= n content-length))
+                                (>= n file-total))
                         (reset! last-report {:t now :pct file-pct})
-                        (on-progress n content-length)))))]
-    (loop [n 0]
-      (ensure-not-cancelled!)
-      (let [r (.read in buf)]
-        (if (neg? r)
-          (do
-            (when on-progress
-              (on-progress n content-length))
-            n)
-          (do
-            (.write out buf 0 r)
-            (let [n' (+ n r)]
-              (report! n')
-              (recur n'))))))))
+                        (on-progress n file-total)))))]
+    (try
+      (loop [copied 0]
+        (ensure-not-cancelled!)
+        (let [r (.read in buf)]
+          (if (neg? r)
+            (let [n (+ start-n copied)
+                  short? (and expected-this-copy (< copied expected-this-copy))]
+              (when on-progress
+                (on-progress n file-total))
+              {:copied copied :truncated? (boolean short?) :error nil})
+            (do
+              (.write out buf 0 r)
+              (let [copied' (+ copied r)]
+                (report! (+ start-n copied'))
+                (recur copied'))))))
+      (catch Exception e
+        (try (.flush out) (catch Exception _))
+        (if (or (cancelled-error? e) (interrupt-error? e)
+                (not (retryable-stream-error? e)))
+          (throw e)
+          {:copied nil :truncated? true :error e})))))
 
 (defn file-overall-progress
   "Map file byte fraction into MediaEntry overall progress 0.15 to 0.80."
   [file-frac]
   (+ 0.15 (* 0.65 (max 0.0 (min 1.0 file-frac)))))
 
+(defn- open-file-out [path append?]
+  (if append?
+    (FileOutputStream. (io/file path) true)
+    (io/output-stream (io/file path))))
+
+(defn- file-byte-count [path]
+  (let [f (io/file path)]
+    (if (.isFile f) (.length f) 0)))
+
+(defn- stream-copy-lengths
+  "Expected bytes in this response body and the whole-file total."
+  [response written rewrite?]
+  (let [cl (header-content-length response)
+        range-total (header-content-range-total response)
+        file-total (or range-total
+                       (when (and cl rewrite?) cl)
+                       (when (and cl (not rewrite?) (pos? written))
+                         (+ written cl))
+                       cl)]
+    {:this-copy cl :file-total file-total}))
+
+(defn- backoff-before-resume! [attempt]
+  (ensure-not-cancelled!)
+  (try
+    (Thread/sleep (* stream-resume-backoff-ms (max 1 attempt)))
+    (catch InterruptedException e
+      (.interrupt (Thread/currentThread))
+      (throw e)))
+  (ensure-not-cancelled!))
+
+(defn- resume-stream-response!
+  "GET the remainder with Range. Retries failed resume requests without
+  recopying a closed body. Returns `{:response :attempt :rewrite?}`."
+  [refetch! path written attempt]
+  (loop [attempt attempt]
+    (when (>= attempt stream-resume-retries)
+      (throw (ex-info "data-stream resume retries exhausted"
+                      {:path path :written written :attempts attempt})))
+    (backoff-before-resume! (inc attempt))
+    (let [next (try
+                 (refetch! {"Range" (str "bytes=" written "-")})
+                 (catch Exception e
+                   (if (or (cancelled-error? e) (interrupt-error? e))
+                     (throw e)
+                     (do (logging/warn "data-stream resume request failed"
+                                       {:path path :attempt (inc attempt)
+                                        :error (.getMessage e)})
+                         nil))))]
+      (if-not next
+        (recur (inc attempt))
+        (let [next-status (:status next)]
+          (cond
+            (= 206 next-status)
+            {:response next :attempt (inc attempt) :rewrite? false}
+
+            (= 200 next-status)
+            {:response next :attempt (inc attempt) :rewrite? true}
+
+            :else
+            (do
+              (close-stream-body! next)
+              (logging/warn "data-stream resume returned unexpected status"
+                            {:path path :status next-status :written written
+                             :attempt (inc attempt)})
+              (recur (inc attempt)))))))))
+
 (defn save-http-stream!
   "Write an HTTP response body (`:as :stream`) to `path`.
-  `on-progress` receives [bytes-read total] when Content-Length is known."
-  [response path on-progress]
-  (io/make-parents path)
-  (with-open [^InputStream in (:body response)
-              out (io/output-stream (io/file path))]
-    (copy-counting! in out (header-content-length response) on-progress)))
+  `on-progress` receives [bytes-read total] when the file length is known.
+  Truncated bodies are kept and resumed with `Range: bytes=<written>-`.
+  `refetch!` is `(fn [extra-headers] response)` and must be supplied to resume."
+  ([response path on-progress]
+   (save-http-stream! response path on-progress nil))
+  ([response path on-progress refetch!]
+   (io/make-parents path)
+   (loop [response response
+          written 0
+          attempt 0
+          rewrite? true]
+     (ensure-not-cancelled!)
+     (let [status (:status response)
+           append? (and (not rewrite?) (= 206 status) (pos? written))
+           {:keys [this-copy file-total]} (stream-copy-lengths response written
+                                                               (or rewrite? (not append?)))
+           start-n (if append? written 0)
+           result (try
+                    (with-open [^InputStream in (:body response)
+                                out (open-file-out path append?)]
+                      (let [copied (copy-counting! in out this-copy file-total
+                                                   on-progress start-n)]
+                        (try (.flush out) (catch Exception _))
+                        copied))
+                    (catch Exception e
+                      (close-stream-body! response)
+                      (if (or (cancelled-error? e) (interrupt-error? e)
+                              (not (retryable-stream-error? e)))
+                        (throw e)
+                        {:copied nil :truncated? true :error e})))
+           written' (file-byte-count path)
+           truncated? (or (:truncated? result)
+                          (and file-total (< written' file-total)))]
+       (cond
+         (not truncated?)
+         (do
+           (when on-progress
+             (on-progress written' (or file-total written')))
+           written')
+
+         (nil? refetch!)
+         (throw (or (:error result)
+                    (ex-info "data-stream body ended before Content-Length"
+                             {:path path :written written' :total file-total})))
+
+         (>= attempt stream-resume-retries)
+         (throw (or (:error result)
+                    (ex-info "data-stream resume retries exhausted"
+                             {:path path :written written' :total file-total
+                              :attempts attempt})))
+
+         :else
+         (do
+           (logging/warn "truncated data-stream; resuming with Range"
+                         {:path path :written written' :total file-total
+                          :attempt (inc attempt) :error (some-> (:error result) .getMessage)})
+           (let [resumed (resume-stream-response! refetch! path written' attempt)]
+             (recur (:response resumed)
+                    (if (:rewrite? resumed) 0 written')
+                    (:attempt resumed)
+                    (:rewrite? resumed)))))))))
 
 ;### DL Previews ##############################################################
 
@@ -135,9 +327,7 @@
                                 (utils/safe-export-filename
                                  (-> preview roa/data :filename)
                                  preview-id))
-              preview-response (-> preview
-                                   (roa/relation :data-stream)
-                                   (roa/get {} :mod-conn-opts #(assoc % :as :stream)))
+              preview-response (roa-data-stream preview nil)
               overall (+ 0.80 (* 0.15 (/ (inc idx) preview-n)))]
           (swap! state/db
                  (fn [db params]
@@ -150,11 +340,9 @@
                       {:previews
                        {preview-id
                         {:path preview-path}}}}}}}})
-          (io/make-parents preview-path)
-          (with-open [out (io/output-stream (io/file preview-path))]
-            (copy-counting! (:body preview-response) out
-                            (header-content-length preview-response)
-                            nil))
+          (save-http-stream! preview-response preview-path nil
+                             (fn [headers]
+                               (roa-data-stream preview headers)))
           (progress/set-item-progress! item-id overall
                                        {:progress-label "preview"
                                         :file-progress 1.0}))))))
@@ -164,10 +352,9 @@
   (ensure-not-cancelled!)
   (let [item-id (str item-id)
         media-file-id (-> media-file roa/data :id)
-        response (-> media-file
-                     (roa/relation :data-stream)
-                     (roa/get {} :mod-conn-opts #(assoc % :as :stream)))
-        content-length (header-content-length response)
+        response (roa-data-stream media-file nil)
+        content-length (or (header-content-length response)
+                           (header-content-range-total response))
         file-name (utils/safe-export-filename
                    (-> media-file roa/data :filename)
                    media-file-id)
@@ -184,17 +371,18 @@
     (progress/set-item-progress! item-id 0.15
                                  {:progress-label "file"
                                   :file-progress 0.0})
-    (io/make-parents file-path)
-    (with-open [out (io/output-stream (io/file file-path))]
-      (copy-counting!
-       (:body response) out content-length
-       (when content-length
-         (fn [read total]
+    (save-http-stream!
+     response file-path
+     (when content-length
+       (fn [read total]
+         (when (and total (pos? total))
            (let [frac (/ (double read) total)]
              (progress/set-item-progress!
               item-id (file-overall-progress frac)
               {:progress-label "file"
-               :file-progress (double frac)}))))))
+               :file-progress (double frac)})))))
+     (fn [headers]
+       (roa-data-stream media-file headers)))
     (progress/set-item-progress! item-id 0.80
                                  {:progress-label "file"
                                   :file-progress 1.0})

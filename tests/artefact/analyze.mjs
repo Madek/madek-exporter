@@ -572,6 +572,38 @@ function mergeFailedRequests(httpFailed, bodyFailed) {
   return out;
 }
 
+function compareFromPerformance(perfSnap) {
+  const entries = performanceEntries(perfSnap);
+  if (!Array.isArray(entries)) return null;
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    const url = String(pick(entry, KEY_ALIASES.url) || '');
+    const method = String(pick(entry, KEY_ALIASES.method) || '').toUpperCase();
+    if (method !== 'POST' || !url.includes('/download/compare')) continue;
+    const status = pick(entry, KEY_ALIASES.status);
+    const preview = pick(entry, ['body-preview', ':body-preview', 'bodyPreview']);
+    let body = { ok: Number(status) === 200 };
+    if (typeof preview === 'string' && preview.trim()) {
+      try {
+        const parsed = JSON.parse(preview);
+        if (parsed && typeof parsed === 'object') body = parsed;
+      } catch {
+        const countsMatch = preview.match(/"counts"\s*:\s*\{[^}]*\}/);
+        if (countsMatch) {
+          try {
+            body.counts = JSON.parse(`{${countsMatch[0]}}`).counts;
+          } catch {
+            /* keep ok from HTTP status */
+          }
+        }
+      }
+    }
+    if (body.ok == null) body.ok = Number(status) === 200;
+    return { status, body };
+  }
+  return null;
+}
+
 function comparePassed(compareSnap) {
   const { wrapped, status, body } = unwrapHttp(compareSnap);
   const reasons = [];
@@ -668,6 +700,15 @@ function analyzeRoute(route, failures, apiMode = 'both') {
     optionsSnap = readOptionalJson(path.join(route.dir, 'options.json'));
   } catch (err) {
     reasons.push(err.message);
+  }
+
+  if (bothMode && compareSnap === undefined && perfSnap !== undefined) {
+    const recovered = compareFromPerformance(perfSnap);
+    if (recovered) {
+      compareSnap = recovered;
+      const missingIdx = reasons.indexOf('missing compare.json');
+      if (missingIdx >= 0) reasons.splice(missingIdx, 1);
+    }
   }
 
   if (resolveSnap !== undefined) {
