@@ -117,14 +117,22 @@ cp .env.example .env
 
 Fill `MADEK_URL` and `MADEK_TOKEN` in `.env`. Optional: `MADEK_ROUTES_FILE`, `MADEK_DOWNLOAD_TIMEOUT_MS`, `MADEK_ARTEFACT_ZIP`. Put one Madek entity URL or path per line in `tests/artefact/routes.txt` (`/entries/…`, `/sets/…`, speaking URLs, or a full `https://…`). Blank lines and `#` comments are ignored.
 
-The runner uses the local zip in `target/dist/` for this OS and architecture (`Madek-Exporter_Mac-OS-ARM64.zip` on Darwin arm64, `Madek-Exporter_Mac-OS-x64.zip` on Darwin x64, the matching Linux portable zip, or `Madek-Exporter_Windows.zip`). If that zip is missing, `./bin/test-artefact-run` builds it with the local zip script. It unpacks the zip and connects with API mode **both**.
+Export wizard options can be set in `.env` and overridden per route:
+
+- `MADEK_EXPORT_RECURSIVE`: `1` or `0`. Unset recurses on `/sets/` and leaves entries non-recursive.
+- `MADEK_EXPORT_MEDIA_FILES`: `1` downloads media files, `0` skips them. Default `1`.
+- `MADEK_EXPORT_PREFIX`: meta-key id such as `madek_core:title`, or empty / `none` for no prefix.
+
+A route line may add `recursive=1|0`, `media-files=1|0`, `skip-files=1|0`, and `prefix=…` after the URL. Example: `/sets/film_minormaterial_2025 recursive=1 media-files=1 prefix=madek_core:title`.
+
+The runner uses the local zip in `target/dist/` for this OS and architecture (`Madek-Exporter_Mac-OS-ARM64.zip` on Darwin arm64, `Madek-Exporter_Mac-OS-x64.zip` on Darwin x64, the matching Linux portable zip, or `Madek-Exporter_Windows.zip`). If that zip is missing, `./bin/test-artefact-run` builds it with the local zip script. It unpacks the zip, launches the packaged app with Playwright, connects in the UI, sets API mode **both**, and walks the export wizard for each route with those options. On Step 3, after the review shows recursive, media-files, and prefix, Playwright pauses for `MADEK_EXPORT_CONFIG_PAUSE_MS` (default 2000) and writes `config.png` in the route directory.
 
 ```zsh
 ./bin/test-artefact-run
 ./bin/test-artefact-analyze
 ```
 
-Analysis fails if any captured Madek request failed, or if `/api` or `/api-v2` did not succeed. Results go under `tmp/artefact-tests/`. `./bin/test-artefact-analyze` defaults to the latest run; pass a run directory to check a specific one.
+At the end of `./bin/test-artefact-run`, the same check runs automatically and prints an overview of whether every route finished without a Madek request failure. Analysis fails if any captured Madek request failed, or if `/api` or `/api-v2` did not succeed. Results go under `tmp/artefact-tests/`. `./bin/test-artefact-analyze` defaults to the latest run; pass a run directory to check a specific one.
 
 Login coverage (fake API, JVM connect, Playwright UI) mirrors Madek `/api`:
 

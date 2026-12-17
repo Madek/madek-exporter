@@ -427,13 +427,16 @@ function analyzeRoute(route, failures) {
 
   const pass = reasons.length === 0;
   const compareLabel = compareOk ? 'ok' : 'fail';
+  const hasPerformance = perfSnap !== undefined && performanceEntries(perfSnap) != null;
+  const requestClean = hasPerformance && failedRequests === 0;
   console.log(
-    `${route.name}  ${pass ? 'PASS' : 'FAIL'}  failed=${failedRequests}  api=${api2xx}  api-v2=${apiV2_2xx}  compare=${compareLabel}`
+    `${route.name}  ${pass ? 'PASS' : 'FAIL'}  failed=${failedRequests}  api=${api2xx}  api-v2=${apiV2_2xx}  compare=${compareLabel}  requests=${requestClean ? 'ok' : 'fail'}`
   );
   if (!pass) {
     for (const reason of reasons) console.log(`  - ${reason}`);
     failures.push(...reasons.map((reason) => `${route.name}: ${reason}`));
   }
+  return { pass, failedRequests, requestClean, hasPerformance };
 }
 
 function main(argv) {
@@ -449,12 +452,24 @@ function main(argv) {
   analyzeConnect(runDir, failures);
 
   const routes = listRouteDirs(runDir);
+  let requestCleanRoutes = 0;
+  let requestFailures = 0;
   if (routes.length === 0) {
     failures.push('no route directories under routes/');
     console.log('routes  FAIL  no route directories');
   } else {
-    for (const route of routes) analyzeRoute(route, failures);
+    for (const route of routes) {
+      const result = analyzeRoute(route, failures);
+      requestFailures += result.failedRequests;
+      if (result.requestClean) requestCleanRoutes += 1;
+    }
   }
+
+  const requestOverview =
+    routes.length > 0 && requestCleanRoutes === routes.length && requestFailures === 0
+      ? `all ${routes.length} routes ran without request-failure`
+      : `${requestCleanRoutes}/${routes.length} routes ran without request-failure (${requestFailures} failed Madek request(s))`;
+  console.log(`overview  ${requestOverview}`);
 
   if (failures.length === 0) {
     console.log('PASS');

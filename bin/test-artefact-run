@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Unpack the local OS/arch Madek-Exporter zip, launch the packaged app, and
-# capture connect/download/performance results under tmp/artefact-tests/.
+# Unpack the local OS/arch Madek-Exporter zip. Playwright launches the packaged
+# app and drives the UI; results land under tmp/artefact-tests/.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -308,38 +308,19 @@ if [[ "$os_name" == "Linux" ]]; then
   export MADEK_ELECTRON_NO_SANDBOX=1
 fi
 
-log "launching packaged app on JVM port ${JVM_PORT}"
-launch_args=(--user-data-dir="$USER_DATA_DIR")
-if [[ "$os_name" == "Linux" ]]; then
-  launch_args+=(--no-sandbox --disable-setuid-sandbox)
-fi
-
-(
-  cd -- "$(dirname "$APP_BIN")"
-  exec "$APP_BIN" "${launch_args[@]}"
-) >>"$LOG_FILE" 2>&1 &
-APP_PID=$!
-
-# Give Electron a moment; the node driver waits on the JVM port.
-sleep 0.5
-if ! kill -0 "$APP_PID" >/dev/null 2>&1; then
-  log "ERROR: packaged app exited immediately; see ${LOG_FILE}"
-  tail -n 80 "$LOG_FILE" >&2 || true
-  exit 1
-fi
-
 export ARTEFACT_RUN_DIR="$RUN_DIR"
 export ARTEFACT_RUN_ID="$RUN_ID"
 export ARTEFACT_STARTED_AT="$STARTED_AT"
 export ARTEFACT_ZIP="$ZIP_PATH"
 export ARTEFACT_OS="$os_name"
 export ARTEFACT_ARCH="$arch_name"
+export ARTEFACT_APP_BIN="$APP_BIN"
+export ARTEFACT_ELECTRON_LOG="$LOG_FILE"
 if [[ -n "$APP_VERSION" ]]; then
   export ARTEFACT_APP_VERSION="$APP_VERSION"
 fi
-export ARTEFACT_APP_PID="$APP_PID"
 
-log "driver tests/artefact/run.mjs"
+log "Playwright driver tests/artefact/run.mjs (JVM port ${JVM_PORT})"
 run_node "${ROOT}/tests/artefact/run.mjs"
 
 log "OK ${RUN_DIR}"

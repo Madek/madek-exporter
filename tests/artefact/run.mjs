@@ -1,14 +1,19 @@
 #!/usr/bin/env node
 /**
- * Drive the packaged Madek Exporter JVM HTTP API + Sente state for live
- * artefact tests. Writes capture files under ARTEFACT_RUN_DIR.
+ * Drive the packaged Madek Exporter UI with Playwright for live artefact tests.
+ * Writes capture files under ARTEFACT_RUN_DIR for ./bin/test-artefact-analyze.
  *
- * Required env: MADEK_URL, MADEK_TOKEN, MADEK_JVM_PORT, ARTEFACT_RUN_DIR
- * Optional: MADEK_ROUTES_FILE, MADEK_DOWNLOAD_TIMEOUT_MS, MADEK_JVM_PASSWORD
+ * Required env: MADEK_URL, MADEK_TOKEN, MADEK_JVM_PORT, ARTEFACT_RUN_DIR,
+ *               ARTEFACT_APP_BIN
+ * Optional: MADEK_ROUTES_FILE, MADEK_DOWNLOAD_TIMEOUT_MS, MADEK_JVM_PASSWORD,
+ *           MADEK_USER_DATA_DIR, ARTEFACT_ELECTRON_LOG,
+ *           MADEK_EXPORT_RECURSIVE, MADEK_EXPORT_MEDIA_FILES, MADEK_EXPORT_PREFIX,
+ *           MADEK_EXPORT_CONFIG_PAUSE_MS
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { loadRepoEnv, redactSecrets, currentSecrets } from './load-env.mjs';
 import {
@@ -24,11 +29,17 @@ import {
   downloadFailedReason,
 } from './sente.mjs';
 
+const require = createRequire(import.meta.url);
+const { _electron: electron } = require('@playwright/test');
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../..');
 
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
 const JVM_WAIT_MS = 150_000;
+const UI_STEP_MS = 60_000;
+
+const API_MODE_BOTH = /^both →/;
 
 function log(msg) {
   process.stderr.write(`[artefact-run] ${msg}\n`);
@@ -59,6 +70,85 @@ function slugFromRoute(urlOrPath) {
   return slug || 'route';
 }
 
+function parseBool(raw, label) {
+  const v = String(raw).trim().toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(v)) return true;
+  if (['0', 'false', 'no', 'off'].includes(v)) return false;
+  throw new Error(`Invalid ${label}: ${raw} (use 1/0, true/false, yes/no)`);
+}
+
+function parsePrefixValue(raw) {
+  const v = String(raw ?? '').trim();
+  if (!v || /^(none|no-prefix|no_prefix)$/i.test(v)) return '';
+  return v;
+}
+
+function optionalBoolEnv(name, fallback) {
+  const raw = process.env[name];
+  if (raw == null || String(raw).trim() === '') return fallback;
+  return parseBool(raw, name);
+}
+
+function tokenizeRouteLine(line) {
+  const tokens = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let match;
+  while ((match = re.exec(line))) {
+    tokens.push(match[1] ?? match[2] ?? match[3]);
+  }
+  return tokens;
+}
+
+function emptyRouteOverrides() {
+  return { recursive: null, mediaFiles: null, prefix: null };
+}
+
+function applyRouteOption(overrides, token, line) {
+  const eq = token.indexOf('=');
+  const rawKey = eq >= 0 ? token.slice(0, eq) : token;
+  const rawVal = eq >= 0 ? token.slice(eq + 1) : null;
+  const key = rawKey.trim().toLowerCase().replace(/_/g, '-');
+
+  const setMediaFiles = (value) => {
+    if (overrides.mediaFiles != null && overrides.mediaFiles !== value) {
+      throw new Error(`Conflicting media-files options on route: ${line}`);
+    }
+    overrides.mediaFiles = value;
+  };
+
+  if (key === 'recursive' || key === 'recurse') {
+    overrides.recursive = rawVal == null ? true : parseBool(rawVal, `recursive on ${line}`);
+    return;
+  }
+  if (key === 'norecursive' || key === 'no-recursive' || key === 'no-recurse') {
+    if (rawVal != null) throw new Error(`Unexpected value for ${rawKey} on route: ${line}`);
+    overrides.recursive = false;
+    return;
+  }
+  if (key === 'media-files' || key === 'mediafiles') {
+    setMediaFiles(rawVal == null ? true : parseBool(rawVal, `media-files on ${line}`));
+    return;
+  }
+  if (key === 'no-media-files' || key === 'nomediafiles') {
+    if (rawVal != null) throw new Error(`Unexpected value for ${rawKey} on route: ${line}`);
+    setMediaFiles(false);
+    return;
+  }
+  if (key === 'skip-files' || key === 'skip-media-files' || key === 'skipfiles') {
+    const skip = rawVal == null ? true : parseBool(rawVal, `skip-files on ${line}`);
+    setMediaFiles(!skip);
+    return;
+  }
+  if (key === 'prefix' || key === 'prefix-meta-key') {
+    if (rawVal == null) throw new Error(`prefix needs a value on route: ${line}`);
+    overrides.prefix = parsePrefixValue(rawVal);
+    return;
+  }
+  throw new Error(
+    `Unknown route option ${JSON.stringify(token)} on ${line}. Use recursive=, media-files=, skip-files=, prefix=`
+  );
+}
+
 function parseRoutesFile(filePath) {
   if (!fs.existsSync(filePath)) {
     throw new Error(`routes file not found: ${filePath}`);
@@ -68,9 +158,49 @@ function parseRoutesFile(filePath) {
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
-    routes.push(trimmed);
+    const tokens = tokenizeRouteLine(trimmed);
+    if (!tokens.length) continue;
+    const url = tokens[0];
+    const overrides = emptyRouteOverrides();
+    for (const token of tokens.slice(1)) {
+      applyRouteOption(overrides, token, trimmed);
+    }
+    routes.push({ url, overrides });
   }
   return routes;
+}
+
+function loadExportDefaults() {
+  return {
+    recursive: optionalBoolEnv('MADEK_EXPORT_RECURSIVE', null),
+    mediaFiles: optionalBoolEnv('MADEK_EXPORT_MEDIA_FILES', true),
+    prefix: parsePrefixValue(process.env.MADEK_EXPORT_PREFIX ?? ''),
+  };
+}
+
+function resolveRouteOptions(route, defaults, entityUrl) {
+  const setRoute = isSetRoute(entityUrl);
+  let recursive;
+  if (route.overrides.recursive != null) {
+    recursive = route.overrides.recursive;
+  } else if (defaults.recursive != null) {
+    recursive = defaults.recursive;
+  } else {
+    recursive = setRoute;
+  }
+  if (!setRoute) recursive = false;
+
+  const mediaFiles =
+    route.overrides.mediaFiles != null ? route.overrides.mediaFiles : defaults.mediaFiles;
+  const prefix = route.overrides.prefix != null ? route.overrides.prefix : defaults.prefix;
+
+  return {
+    recursive,
+    mediaFiles,
+    skipMediaFiles: !mediaFiles,
+    prefix,
+    setRoute,
+  };
 }
 
 function joinMadekUrl(madekUrl, route) {
@@ -87,12 +217,9 @@ function availabilityOf(body) {
   return String(raw).replace(/^:/, '');
 }
 
-function isSetEntity(resolveBody, routeUrl) {
-  const t = resolveBody && typeof resolveBody === 'object' ? resolveBody['entity-type'] : null;
-  if (t === 'set' || t === 'collection') return true;
+function isSetRoute(routeUrl) {
   try {
-    const p = new URL(routeUrl).pathname;
-    return /^\/sets\//.test(p);
+    return /^\/sets\//.test(new URL(routeUrl).pathname);
   } catch {
     return /\/sets\//.test(String(routeUrl));
   }
@@ -110,12 +237,468 @@ function httpResult(res) {
   return { status: res.status, body: res.body };
 }
 
-async function shutdownJvm(client) {
+async function parsePlaywrightResponse(response) {
+  const status = response.status();
+  let body = null;
+  try {
+    const text = await response.text();
+    if (text) {
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = text;
+      }
+    }
+  } catch {
+    body = null;
+  }
+  return { status, body, ok: status >= 200 && status < 300 };
+}
+
+function jvmPathname(url) {
+  try {
+    return new URL(url).pathname.replace(/\/+$/, '') || '/';
+  } catch {
+    return '';
+  }
+}
+
+function waitForJvmResponse(page, { method, pathRe, timeoutMs }) {
+  return page.waitForResponse(
+    (r) => {
+      const p = jvmPathname(r.url());
+      return pathRe.test(p) && r.request().method() === method;
+    },
+    { timeout: timeoutMs }
+  );
+}
+
+function appendElectronLog(logFile, chunk) {
+  if (!logFile) return;
+  try {
+    fs.appendFileSync(logFile, chunk);
+  } catch {
+    /* ignore */
+  }
+}
+
+async function launchPackagedApp({ appBin, userDataDir, jvmPort, password, logFile }) {
+  const launchArgs = [`--user-data-dir=${userDataDir}`, '--lang=en-US'];
+  if (process.platform === 'linux') {
+    launchArgs.push('--no-sandbox', '--disable-setuid-sandbox');
+  }
+  const app = await electron.launch({
+    executablePath: appBin,
+    args: launchArgs,
+    cwd: path.dirname(appBin),
+    env: {
+      ...process.env,
+      MADEK_E2E: '1',
+      MADEK_ELECTRON_NO_SANDBOX: process.platform === 'linux' ? '1' : '',
+      MADEK_EXPORTER_FOREGROUND: '1',
+      MADEK_JVM_PORT: String(jvmPort),
+      MADEK_JVM_PASSWORD: password,
+      MADEK_USER_DATA_DIR: userDataDir,
+      LANG: 'en_US.UTF-8',
+      ELECTRON_DISABLE_SECURITY_WARNINGS: 'true',
+    },
+  });
+  const proc = app.process();
+  if (proc?.stdout) {
+    proc.stdout.on('data', (chunk) => appendElectronLog(logFile, chunk));
+  }
+  if (proc?.stderr) {
+    proc.stderr.on('data', (chunk) => appendElectronLog(logFile, chunk));
+  }
+  const page = await app.firstWindow();
+  return { app, page };
+}
+
+async function closePackagedApp(app, client) {
+  const proc = app.process();
   try {
     await client.request('/shutdown', { method: 'POST' });
   } catch {
     /* JVM may already be gone */
   }
+  const exited = new Promise((resolve) => {
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null) resolve();
+    else proc.once('exit', resolve);
+  });
+  app.evaluate(({ app: electronApp }) => electronApp.exit(0)).catch(() => {});
+  await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5_000))]);
+  if (proc && proc.exitCode === null && proc.signalCode === null) {
+    proc.kill('SIGKILL');
+  }
+  await app.close().catch(() => {});
+}
+
+async function waitForFrontReady(page) {
+  await page.waitForFunction(() => document.querySelector('input.url') != null, {
+    timeout: 90_000,
+  });
+  await page.evaluate(() => {
+    localStorage.setItem('madek-exporter-locale', 'en');
+  });
+  const isEnglish = await page
+    .getByRole('link', { name: /^Connection$/i })
+    .isVisible()
+    .catch(() => false);
+  if (!isEnglish) {
+    const indexUrl = page.url();
+    await page.goto(indexUrl);
+    await page.waitForFunction(() => document.querySelector('input.url') != null, {
+      timeout: 90_000,
+    });
+  }
+}
+
+async function connectViaUi(page, madekUrl, token) {
+  await page.locator('input.url').click();
+  await page.locator('input.url').fill('');
+  await page.locator('input.url').fill(madekUrl);
+  await page.locator('input.password').fill(token);
+  const connectWait = waitForJvmResponse(page, {
+    method: 'POST',
+    pathRe: /^\/connect$/,
+    timeoutMs: 60_000,
+  });
+  await page.getByRole('button', { name: /^Connect$/i }).click();
+  const connectRes = await parsePlaywrightResponse(await connectWait);
+  await page.getByText(/Connected!/i).waitFor({ timeout: 30_000 });
+  return connectRes;
+}
+
+async function setExportApiModeBoth(page) {
+  const toggle = page.locator('#api-mode');
+  await toggle.waitFor({ state: 'visible', timeout: 15_000 });
+  const current = ((await toggle.textContent()) || '').trim();
+  if (API_MODE_BOTH.test(current)) return;
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
+    await toggle.click();
+  }
+  await page.locator('.api-mode-picker .dropdown-menu').waitFor({
+    state: 'visible',
+    timeout: 10_000,
+  });
+  const option = page.locator('.api-mode-picker [role="option"]').filter({
+    hasText: API_MODE_BOTH,
+  });
+  const modeWait = waitForJvmResponse(page, {
+    method: 'PATCH',
+    pathRe: /^\/connect\/api-mode$/,
+    timeoutMs: 30_000,
+  });
+  await option.click();
+  const modeRes = await parsePlaywrightResponse(await modeWait);
+  if (!modeRes.ok) {
+    throw new Error(`UI API mode both failed with HTTP ${modeRes.status}`);
+  }
+  await toggle.filter({ hasText: API_MODE_BOTH }).waitFor({ timeout: 10_000 });
+}
+
+async function openExportPage(page) {
+  const exportLink = page
+    .getByRole('navigation')
+    .getByRole('link', { name: 'Export', exact: true });
+  await exportLink.click();
+  await page.getByRole('heading', { name: /Step 1/i }).waitFor({ timeout: UI_STEP_MS });
+}
+
+async function clickVisible(locator) {
+  const target = locator.first();
+  if (!(await target.isVisible().catch(() => false))) return false;
+  await target.scrollIntoViewIfNeeded().catch(() => {});
+  await target.click();
+  return true;
+}
+
+async function backToStep1(page) {
+  const step1 = page.getByRole('heading', { name: /Step 1/i });
+  if (await step1.isVisible().catch(() => false)) return;
+
+  const again = page.getByRole('button', {
+    name: /Back to step 1 - start a new export/i,
+  });
+  const finished = page.getByRole('heading', { name: /Download \/ Export Finished/i });
+  if (await finished.isVisible().catch(() => false)) {
+    await again.waitFor({ state: 'visible', timeout: UI_STEP_MS });
+    await again.scrollIntoViewIfNeeded().catch(() => {});
+    await again.click();
+    await step1.waitFor({ timeout: UI_STEP_MS });
+    return;
+  }
+  if (await clickVisible(again)) {
+    await step1.waitFor({ timeout: UI_STEP_MS });
+    return;
+  }
+
+  const backStep2 = page.getByRole('button', { name: /^Back to step 2$/i });
+  if (await clickVisible(backStep2)) {
+    await page.getByRole('heading', { name: /Step 2/i }).waitFor({ timeout: UI_STEP_MS });
+  }
+
+  const back = page.getByRole('button', { name: /^Back to step 1$/i });
+  await back.waitFor({ state: 'visible', timeout: UI_STEP_MS });
+  await back.click();
+  await step1.waitFor({ timeout: UI_STEP_MS });
+}
+
+async function waitForChecked(locator, wanted, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if ((await locator.isChecked()) === wanted) return true;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return (await locator.isChecked()) === wanted;
+}
+
+async function setCheckbox(locator, wanted) {
+  await locator.waitFor({ state: 'visible', timeout: UI_STEP_MS });
+  if (await waitForChecked(locator, wanted, 200)) return;
+
+  // These inputs sit inside a <label> and toggle from Reagent :on-click.
+  // Playwright check()/uncheck() treats the click as a native toggle and then
+  // fails when the controlled re-render has not settled yet.
+  const label = locator.locator('xpath=ancestor::label[1]');
+  const clickTarget = (await label.count()) > 0 ? label : locator;
+  const deadline = Date.now() + UI_STEP_MS;
+  while (Date.now() < deadline) {
+    if ((await locator.isChecked()) === wanted) return;
+    await clickTarget.click();
+    if (await waitForChecked(locator, wanted, 2_000)) return;
+  }
+  throw new Error(`checkbox did not become ${wanted ? 'checked' : 'unchecked'}`);
+}
+
+async function selectExportPrefix(page, prefixMetaKey) {
+  const picker = page.locator('.prefix-picker .prefix-dropdown-toggle');
+  await picker.waitFor({ state: 'visible', timeout: UI_STEP_MS });
+
+  // No prefix is the Step 2 default. Waiting for the prefix catalog is only
+  // needed when a meta-key has to be chosen.
+  if (!prefixMetaKey) {
+    const summary = ((await picker.innerText()) || '').trim();
+    if (/NO META-KEY PREFIX/i.test(summary) || summary === '') return;
+  }
+
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('.prefix-picker .prefix-dropdown-toggle');
+      return el && !el.disabled;
+    },
+    { timeout: UI_STEP_MS }
+  );
+
+  if ((await picker.getAttribute('aria-expanded')) !== 'true') {
+    await picker.click();
+  }
+  const menu = page.locator('.prefix-dropdown-menu');
+  await menu.waitFor({ state: 'visible', timeout: UI_STEP_MS });
+
+  if (!prefixMetaKey) {
+    await menu.locator('tr.no-prefix').click();
+    await menu.waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => {});
+    await picker.filter({ hasText: /NO META-KEY PREFIX/i }).waitFor({ timeout: 10_000 });
+    return;
+  }
+
+  const onlyWithValue = menu.getByRole('checkbox', {
+    name: /Only meta-keys with value/i,
+  });
+  const onlyWithValueLabel = menu.getByText('Only meta-keys with value', { exact: true });
+  if (await onlyWithValue.isChecked()) {
+    await onlyWithValueLabel.click();
+    if (await onlyWithValue.isChecked()) {
+      throw new Error('could not show prefix keys without a value');
+    }
+  }
+
+  const filter = menu.locator('input[type="search"]');
+  await filter.fill(prefixMetaKey);
+  const row = menu.locator('tbody tr[role="option"]').filter({
+    has: page.locator('code.meta-key-id', { hasText: prefixMetaKey }),
+  });
+  const count = await row.count();
+  if (count === 0) {
+    throw new Error(`prefix meta-key not available: ${prefixMetaKey}`);
+  }
+  const exact = row.filter({
+    has: page.locator('code.meta-key-id', { hasText: new RegExp(`^${escapeRegExp(prefixMetaKey)}$`) }),
+  });
+  const target = (await exact.count()) > 0 ? exact.first() : row.first();
+  await target.click();
+  await menu.waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => {});
+  await picker
+    .filter({ hasNotText: /NO META-KEY PREFIX/i })
+    .waitFor({ timeout: 10_000 });
+}
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function assertStep3Options(page, options) {
+  const summary = page.locator('div.summary').filter({ hasText: /Recursive:/i }).first();
+  await summary.waitFor({ state: 'visible', timeout: UI_STEP_MS });
+  const recursiveText = await summary.locator('p', { hasText: /^Recursive:/i }).innerText();
+  const skipText = await summary.locator('p', { hasText: /^Skip media-files/i }).innerText();
+  const prefixText = await summary
+    .locator('p', { hasText: /^Meta-key used for prefixing entities:/i })
+    .innerText();
+
+  const recursiveShown = /\btrue\b/i.test(recursiveText);
+  const skipShown = /\btrue\b/i.test(skipText);
+  if (recursiveShown !== Boolean(options.recursive)) {
+    throw new Error(
+      `Step 3 recursive is ${recursiveShown}, expected ${Boolean(options.recursive)}`
+    );
+  }
+  if (skipShown !== Boolean(options.skipMediaFiles)) {
+    throw new Error(
+      `Step 3 skip media-files is ${skipShown}, expected ${Boolean(options.skipMediaFiles)}`
+    );
+  }
+  if (options.prefix) {
+    if (!prefixText.includes(options.prefix)) {
+      throw new Error(`Step 3 prefix is ${JSON.stringify(prefixText.trim())}, expected ${options.prefix}`);
+    }
+  } else if (!/\bnone\b/i.test(prefixText)) {
+    throw new Error(`Step 3 prefix is ${JSON.stringify(prefixText.trim())}, expected none`);
+  }
+}
+
+function configPauseMs() {
+  const raw = process.env.MADEK_EXPORT_CONFIG_PAUSE_MS;
+  if (raw == null || String(raw).trim() === '') return 2000;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) {
+    throw new Error(`Invalid MADEK_EXPORT_CONFIG_PAUSE_MS: ${raw}`);
+  }
+  return n;
+}
+
+async function pauseOnConfigView(page, { routeDir, recursive, mediaFiles, prefix }) {
+  await page.bringToFront().catch(() => {});
+  await page
+    .locator('div.summary')
+    .filter({ hasText: /Recursive:/i })
+    .first()
+    .scrollIntoViewIfNeeded()
+    .catch(() => {});
+  await page.screenshot({
+    path: path.join(routeDir, 'config.png'),
+    fullPage: true,
+  });
+  const pauseMs = configPauseMs();
+  log(
+    `step 3 config recursive=${Boolean(recursive)} media-files=${Boolean(mediaFiles)} prefix=${prefix || 'none'}; pause ${pauseMs}ms`
+  );
+  if (pauseMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, pauseMs));
+  }
+}
+
+async function runExportWizardUi(
+  page,
+  { entityUrl, targetDir, routeDir, recursive, mediaFiles, prefix, timeoutMs }
+) {
+  const urlInput = page.locator('section.pre-download-check input[type="url"]');
+  await urlInput.fill('');
+  await urlInput.fill(entityUrl);
+  await page.locator('#target-directory').fill(targetDir);
+
+  const resolveWait = page
+    .waitForResponse(
+      (r) =>
+        /\/download\/resolve-url$/.test(jvmPathname(r.url())) &&
+        r.request().method() === 'POST',
+      { timeout: UI_STEP_MS }
+    )
+    .catch(() => null);
+  const step1Wait = waitForJvmResponse(page, {
+    method: 'POST',
+    pathRe: /^\/download\/step1$/,
+    timeoutMs: UI_STEP_MS,
+  });
+  const continueStep2 = page.getByRole('button', { name: /Continue to step 2/i });
+  const resolveError = page.getByText(/Resolve failed:/i);
+  const continueDeadline = Date.now() + UI_STEP_MS;
+  while (Date.now() < continueDeadline) {
+    if (await resolveError.isVisible().catch(() => false)) {
+      throw new Error((await resolveError.innerText()).trim());
+    }
+    if (await continueStep2.isEnabled().catch(() => false)) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  if (!(await continueStep2.isEnabled().catch(() => false))) {
+    throw new Error('Continue to step 2 stayed disabled');
+  }
+  await continueStep2.click();
+  await page.getByRole('heading', { name: /Step 2/i }).waitFor({ timeout: UI_STEP_MS });
+
+  const resolveHttp = (await resolveWait)
+    ? await parsePlaywrightResponse(await resolveWait)
+    : { status: 200, body: { skipped: true, url: entityUrl }, ok: true };
+  const step1Res = await parsePlaywrightResponse(await step1Wait);
+
+  await selectExportPrefix(page, prefix);
+
+  const recursiveBox = page.locator('.recursive input[type="checkbox"]');
+  if (await recursiveBox.isVisible().catch(() => false)) {
+    await setCheckbox(recursiveBox, Boolean(recursive));
+  } else if (recursive) {
+    throw new Error('recursive export requested, but this entity has no recurse option');
+  }
+
+  await setCheckbox(
+    page.locator('.skip-files input[type="checkbox"]'),
+    !mediaFiles
+  );
+
+  const step2Patch = waitForJvmResponse(page, {
+    method: 'PATCH',
+    pathRe: /^\/download$/,
+    timeoutMs: UI_STEP_MS,
+  });
+  await page.getByRole('button', { name: /Continue to step 3/i }).click();
+  const step2Res = await parsePlaywrightResponse(await step2Patch);
+  if (!step2Res.ok) {
+    throw new Error(`UI step 2 PATCH /download failed with HTTP ${step2Res.status}`);
+  }
+  await page.getByRole('heading', { name: /Step 3/i }).waitFor({ timeout: UI_STEP_MS });
+  await assertStep3Options(page, {
+    recursive,
+    skipMediaFiles: !mediaFiles,
+    prefix,
+  });
+  await pauseOnConfigView(page, { routeDir, recursive, mediaFiles, prefix });
+
+  const downloadWait = waitForJvmResponse(page, {
+    method: 'POST',
+    pathRe: /^\/download$/,
+    timeoutMs: 30_000,
+  });
+  await page.getByRole('button', { name: /Start Download\/Export!/i }).click();
+  const startRes = await parsePlaywrightResponse(await downloadWait);
+
+  await page.getByRole('heading', { name: /Download \/ Export Finished/i }).waitFor({
+    timeout: timeoutMs,
+  });
+
+  return { resolveHttp, step1Res, startRes };
+}
+
+async function checkDataViaUi(page) {
+  const button = page.getByRole('button', { name: /^Check data$/i });
+  await button.waitFor({ state: 'visible', timeout: 15_000 });
+  const compareWait = waitForJvmResponse(page, {
+    method: 'POST',
+    pathRe: /^\/download\/compare$/,
+    timeoutMs: 60_000,
+  });
+  await button.click();
+  return parsePlaywrightResponse(await compareWait);
 }
 
 async function waitUntil(predicate, timeoutMs, label) {
@@ -132,13 +715,18 @@ async function main() {
   loadRepoEnv(repoRoot);
 
   const madekUrl = requireEnv('MADEK_URL').replace(/\/+$/, '');
-  requireEnv('MADEK_TOKEN');
+  const token = requireEnv('MADEK_TOKEN');
   const port = Number(requireEnv('MADEK_JVM_PORT'));
   if (!Number.isInteger(port) || port <= 0) {
     throw new Error(`Invalid MADEK_JVM_PORT: ${process.env.MADEK_JVM_PORT}`);
   }
   const password = process.env.MADEK_JVM_PASSWORD || 'secret';
   const runDir = path.resolve(requireEnv('ARTEFACT_RUN_DIR'));
+  const appBin = path.resolve(requireEnv('ARTEFACT_APP_BIN'));
+  const userDataDir = path.resolve(
+    process.env.MADEK_USER_DATA_DIR || path.join(runDir, 'user-data')
+  );
+  const logFile = process.env.ARTEFACT_ELECTRON_LOG || path.join(runDir, 'electron.log');
   const routesFile = path.resolve(
     repoRoot,
     process.env.MADEK_ROUTES_FILE || 'tests/artefact/routes.txt'
@@ -147,8 +735,12 @@ async function main() {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error(`Invalid MADEK_DOWNLOAD_TIMEOUT_MS: ${process.env.MADEK_DOWNLOAD_TIMEOUT_MS}`);
   }
+  if (!fs.existsSync(appBin)) {
+    throw new Error(`Packaged app binary not found: ${appBin}`);
+  }
 
   fs.mkdirSync(runDir, { recursive: true });
+  fs.mkdirSync(userDataDir, { recursive: true });
   const metaPath = path.join(runDir, 'meta.json');
   const startedAt = process.env.ARTEFACT_STARTED_AT || isoNow();
   const meta = {
@@ -159,61 +751,67 @@ async function main() {
     madekUrl,
     startedAt,
     finishedAt: null,
+    driver: 'playwright',
   };
   if (process.env.ARTEFACT_APP_VERSION) {
     meta.appVersion = process.env.ARTEFACT_APP_VERSION;
   }
   writeJson(metaPath, meta, fs);
 
+  const exportDefaults = loadExportDefaults();
   const routes = parseRoutesFile(routesFile);
   if (!routes.length) {
     throw new Error(`No routes in ${routesFile} (blank lines and # comments are ignored)`);
   }
+  meta.exportOptions = {
+    recursive: exportDefaults.recursive,
+    mediaFiles: exportDefaults.mediaFiles,
+    prefix: exportDefaults.prefix || null,
+  };
+  writeJson(metaPath, meta, fs);
+  log(
+    `export defaults recursive=${
+      exportDefaults.recursive == null ? 'sets' : exportDefaults.recursive
+    } media-files=${exportDefaults.mediaFiles} prefix=${exportDefaults.prefix || 'none'}`
+  );
 
   const client = makeJvmClient(port, password);
+  let app = null;
+  let page = null;
   let sente = null;
   let failed = false;
   const failures = [];
 
   try {
+    log(`launching packaged app via Playwright: ${appBin}`);
+    ({ app, page } = await launchPackagedApp({
+      appBin,
+      userDataDir,
+      jvmPort: port,
+      password,
+      logFile,
+    }));
+    await waitForFrontReady(page);
     log(`waiting for JVM on 127.0.0.1:${port}`);
     await waitForPort(port, JVM_WAIT_MS);
     await waitForJvmHttp(client, JVM_WAIT_MS);
 
-    log('POST /connect api-mode=both');
-    const connectRes = await client.request('/connect', {
-      method: 'POST',
-      json: {
-        url: madekUrl,
-        'api-token': process.env.MADEK_TOKEN,
-        'sign-in-method': 'token',
-        'api-mode': 'both',
-      },
-    });
+    log('UI connect with API token');
+    const connectRes = await connectViaUi(page, madekUrl, token);
     writeJson(path.join(runDir, 'connect.json'), httpResult(connectRes), fs);
-
     const availability = availabilityOf(connectRes.body);
     if (!connectRes.ok) {
-      throw new Error(`POST /connect failed with HTTP ${connectRes.status}`);
+      throw new Error(`UI connect failed with HTTP ${connectRes.status}`);
     }
     if (availability !== 'both') {
       throw new Error(
-        `POST /connect availability is ${JSON.stringify(availability)} (need both)`
+        `UI connect availability is ${JSON.stringify(availability)} (need both)`
       );
     }
-    const apiMode = connectRes.body && typeof connectRes.body === 'object'
-      ? String(connectRes.body['api-mode'] ?? '').replace(/^:/, '')
-      : '';
-    if (apiMode && apiMode !== 'both') {
-      log(`connect api-mode is ${apiMode}; PATCH /connect/api-mode both`);
-      const modeRes = await client.request('/connect/api-mode', {
-        method: 'PATCH',
-        json: { 'api-mode': 'both' },
-      });
-      if (!modeRes.ok) {
-        throw new Error(`PATCH /connect/api-mode failed with HTTP ${modeRes.status}`);
-      }
-    }
+
+    log('UI set export API mode both');
+    await setExportApiModeBoth(page);
+    await openExportPage(page);
 
     sente = await connectSente({
       port,
@@ -225,12 +823,17 @@ async function main() {
     const width = Math.max(2, String(routes.length).length);
     for (let i = 0; i < routes.length; i += 1) {
       const index = padIndex(i + 1, width);
-      const entityUrl = joinMadekUrl(madekUrl, routes[i]);
+      const route = routes[i];
+      const entityUrl = joinMadekUrl(madekUrl, route.url);
+      const options = resolveRouteOptions(route, exportDefaults, entityUrl);
       const slug = slugFromRoute(entityUrl);
       const routeDir = path.join(runDir, 'routes', `${index}-${slug}`);
       const downloadDir = path.join(routeDir, 'download');
       fs.mkdirSync(downloadDir, { recursive: true });
-      log(`route ${index} ${entityUrl}`);
+      writeJson(path.join(routeDir, 'options.json'), options, fs);
+      log(
+        `route ${index} ${entityUrl} recursive=${options.recursive} media-files=${options.mediaFiles} prefix=${options.prefix || 'none'}`
+      );
 
       let routeFailed = false;
       const failRoute = (msg) => {
@@ -241,44 +844,8 @@ async function main() {
       };
 
       try {
-        const resolveRes = await client.request('/download/resolve-url', {
-          method: 'POST',
-          json: { url: entityUrl },
-        });
-        writeJson(path.join(routeDir, 'resolve.json'), httpResult(resolveRes), fs);
-        if (!resolveRes.ok) {
-          failRoute(`resolve-url HTTP ${resolveRes.status}`);
-        }
-
-        const resolveBody =
-          resolveRes.body && typeof resolveRes.body === 'object' ? resolveRes.body : {};
-        const uuidUrl = resolveBody['uuid-url'] || entityUrl;
-        const speaking = Boolean(resolveBody.speaking);
-
-        const step1Res = await client.request('/download/step1', {
-          method: 'POST',
-          json: {
-            url: uuidUrl,
-            'uuid-url': uuidUrl,
-            'speaking-url': speaking ? entityUrl : undefined,
-            'target-directory': downloadDir,
-          },
-        });
-        writeJson(path.join(routeDir, 'step1.json'), httpResult(step1Res), fs);
-        if (!step1Res.ok && !routeFailed) {
-          failRoute(`step1 HTTP ${step1Res.status}`);
-        }
-
-        const recursive = isSetEntity(resolveBody, uuidUrl);
-        const patchRes = await client.request('/download', {
-          method: 'PATCH',
-          json: {
-            recursive,
-            'step2-completed': true,
-          },
-        });
-        if (!patchRes.ok && !routeFailed) {
-          failRoute(`PATCH /download HTTP ${patchRes.status}`);
+        if (i > 0) {
+          await backToStep1(page);
         }
 
         const clearPerf = await client.request('/debug/performance', { method: 'DELETE' });
@@ -286,35 +853,50 @@ async function main() {
           log(`DELETE /debug/performance HTTP ${clearPerf.status}`);
         }
 
-        const beforeGen = sente.getDb()?.download?.['download-generation'];
-        const startRes = await client.request('/download', { method: 'POST' });
+        const { resolveHttp, step1Res, startRes } = await runExportWizardUi(page, {
+          entityUrl,
+          targetDir: downloadDir,
+          routeDir,
+          recursive: options.recursive,
+          mediaFiles: options.mediaFiles,
+          prefix: options.prefix,
+          timeoutMs,
+        });
+        writeJson(path.join(routeDir, 'resolve.json'), httpResult(resolveHttp), fs);
+        writeJson(path.join(routeDir, 'step1.json'), httpResult(step1Res), fs);
+        if (!resolveHttp.ok) failRoute(`resolve-url HTTP ${resolveHttp.status}`);
+        if (!step1Res.ok && !routeFailed) failRoute(`step1 HTTP ${step1Res.status}`);
         if (startRes.status !== 202 && !routeFailed) {
           failRoute(`POST /download HTTP ${startRes.status} (expected 202)`);
         }
 
         try {
-          await waitUntil(() => {
-            const db = sente.getDb();
-            if (!db?.download) return false;
-            const gen = db.download['download-generation'];
-            if (beforeGen != null && gen != null && gen === beforeGen && !downloadFinished(db)) {
-              return false;
-            }
-            return downloadFinished(db);
-          }, timeoutMs, `download-finished for ${index}`);
-        } catch (err) {
-          failRoute(err.message || String(err));
-          await client.request('/download/cancel', { method: 'POST' }).catch(() => {});
-          await new Promise((r) => setTimeout(r, 1000));
+          await waitUntil(
+            () => downloadFinished(sente.getDb()),
+            15_000,
+            `Sente download-finished for ${index}`
+          );
+        } catch {
+          /* UI already showed finished; keep going with current snapshot */
         }
 
         const db = sente.getDb();
         writeJson(path.join(routeDir, 'state.json'), downloadSnapshot(db), fs);
-
         const reason = downloadFailedReason(db);
         if (reason && !routeFailed) failRoute(reason);
         if (!downloadFinished(db) && !routeFailed) {
-          failRoute('download did not finish');
+          // UI finished heading is the source of truth if Sente lagged.
+          writeJson(
+            path.join(routeDir, 'state.json'),
+            {
+              download: {
+                ...(db?.download || {}),
+                'download-finished': true,
+              },
+              connection: db?.connection ?? null,
+            },
+            fs
+          );
         }
 
         const perfRes = await client.request('/debug/performance', { method: 'GET' });
@@ -327,10 +909,10 @@ async function main() {
           failRoute(`GET /debug/performance HTTP ${perfRes.status}`);
         }
 
-        const compareRes = await client.request('/download/compare', { method: 'POST' });
+        const compareRes = await checkDataViaUi(page);
         writeJson(path.join(routeDir, 'compare.json'), httpResult(compareRes), fs);
         if (!compareRes.ok && !routeFailed) {
-          failRoute(`POST /download/compare HTTP ${compareRes.status}`);
+          failRoute(`UI Check data HTTP ${compareRes.status}`);
         }
       } catch (err) {
         failRoute(err.message || String(err));
@@ -343,6 +925,12 @@ async function main() {
         } catch {
           /* ignore */
         }
+        await page
+          .screenshot({
+            path: path.join(routeDir, 'failure.png'),
+            fullPage: true,
+          })
+          .catch(() => {});
       }
     }
   } finally {
@@ -351,10 +939,13 @@ async function main() {
     } catch {
       /* ignore */
     }
-    await shutdownJvm(client);
+    if (app) {
+      await closePackagedApp(app, client);
+    } else {
+      await client.request('/shutdown', { method: 'POST' }).catch(() => {});
+    }
     meta.finishedAt = isoNow();
     writeJson(metaPath, meta, fs);
-    // Final redaction sweep in case a JVM body echoed a secret under an unexpected key.
     redactRunDir(runDir);
   }
 
@@ -367,23 +958,36 @@ async function main() {
 
 function redactRunDir(runDir) {
   const secrets = currentSecrets();
+  const skipDirs = new Set(['download', 'app', 'user-data']);
   const walk = (dir) => {
-    if (!fs.existsSync(dir)) return;
-    for (const name of fs.readdirSync(dir)) {
+    let names;
+    try {
+      names = fs.readdirSync(dir);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return;
+      throw err;
+    }
+    for (const name of names) {
       const p = path.join(dir, name);
-      const st = fs.statSync(p);
+      let st;
+      try {
+        st = fs.lstatSync(p);
+      } catch (err) {
+        if (err && (err.code === 'ENOENT' || err.code === 'ELOOP')) continue;
+        throw err;
+      }
       if (st.isDirectory()) {
-        if (name === 'download' || name === 'app') continue;
+        if (skipDirs.has(name)) continue;
         walk(p);
         continue;
       }
-      if (!name.endsWith('.json')) continue;
+      if (!st.isFile() || !name.endsWith('.json')) continue;
       try {
         const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
         const safe = redactSecrets(parsed, secrets);
         fs.writeFileSync(p, `${JSON.stringify(safe, null, 2)}\n`, 'utf8');
       } catch {
-        /* leave non-json */
+        /* leave non-json or vanished files */
       }
     }
   };

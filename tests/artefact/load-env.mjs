@@ -86,5 +86,8 @@ export function redactSecrets(value, secrets = []) {
 }
 
 export function currentSecrets() {
-  return [process.env.MADEK_TOKEN, process.env.MADEK_JVM_PASSWORD].filter(Boolean);
+  return [
+    process.env.MADEK_TOKEN,
+    process.env.MADEK_JVM_PASSWORD,
+  ].filter(Boolean);
 }

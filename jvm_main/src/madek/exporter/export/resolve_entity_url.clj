@@ -1,10 +1,10 @@
 (ns madek.exporter.export.resolve-entity-url
   "Resolve Madek speaking/custom URLs to permanent UUID URLs.
 
-  MediaEntry pages expose `<meta property=\"og:url\">` (Open Graph is
-  entry-only in Madek). Collection/set pages do not — for sets we prefer the
-  Madek API (`custom_urls` / `/api/collections/:slug`) and fall back to
-  CollectionShow React props in the HTML."
+  Speaking URLs are resolved with the Madek API (`custom_urls` /
+  `/api/media-entries|collections/:slug`) using the connection token or
+  login. HTML is a fallback: MediaEntry `og:url` and CollectionShow /
+  MediaEntryShow React props."
   (:require
    [cheshire.core :as cheshire]
    [clojure.string :as string]
@@ -272,7 +272,7 @@
                    :status status
                    :cloudflare true})))
 
-;;; API resolve (preferred for sets) ##########################################
+;;; API resolve (preferred for speaking URLs) #################################
 
 (defn- uuid-from-custom-url-row [row entity-type]
   (when (map? row)
@@ -408,23 +408,30 @@
   (extract-entity-uuid-from-html (fetch-html url) entity-type))
 
 (defn- try-resolve-step
-  "Run `f`; on Cloudflare return {:cloudflare status}, else {:uuid s} or nil."
+  "Run `f`; on Cloudflare return {:cloudflare status}, else {:uuid s} or nil.
+  A failed HTML fetch falls through so the API step can still resolve."
   [f]
   (try
     (when-let [uuid (f)]
       {:uuid uuid})
     (catch clojure.lang.ExceptionInfo e
-      (if (:cloudflare (ex-data e))
-        {:cloudflare (:status (ex-data e))}
-        (throw e)))))
+      (let [data (ex-data e)]
+        (cond
+          (:cloudflare data)
+          {:cloudflare (:status data)}
+
+          (= :resolve-entity-url-failed (:type data))
+          nil
+
+          :else
+          (throw e))))))
 
 (defn resolve-url
   "Resolve a Madek set/entry URL to its permanent UUID form.
 
   - UUID URLs are returned as-is.
-  - Speaking entry URLs: prefer HTML `og:url`, then Madek API.
-  - Speaking set URLs: prefer Madek API (no Open Graph on collections),
-    then CollectionShow React props from HTML."
+  - Speaking URLs: prefer Madek API (`custom_urls`, then entity slug),
+    then HTML (`og:url` / React show props)."
   [url]
   (let [url (some-> url str string/trim presence)]
     (when-not url
@@ -445,10 +452,7 @@
          :speaking false}
         (let [html-step #(resolve-uuid-from-html-page url entity-type)
               api-step #(resolve-uuid-via-api entity-id entity-type)
-              ;; Sets: API first (no og:url). Entries: HTML og:url first.
-              steps (if (= entity-type :set)
-                      [api-step html-step]
-                      [html-step api-step])
+              steps [api-step html-step]
               outcome (reduce
                        (fn [acc step]
                          (if (:uuid acc)
@@ -469,7 +473,7 @@
               (throw (ex-info
                       (if (= entity-type :set)
                         "Could not resolve speaking set URL to a UUID via API or HTML"
-                        "Could not resolve speaking URL to a UUID from og:url or API")
+                        "Could not resolve speaking URL to a UUID via API or HTML")
                       {:type :resolve-entity-url-failed}))))
           (let [uuid-base (or (connection-base-url) base)
                 uuid-url (build-uuid-url uuid-base entity-segment uuid)]
