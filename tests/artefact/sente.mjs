@@ -94,8 +94,12 @@ export async function connectSente(opts) {
     return u;
   };
 
+  /** Active AJAX poll AbortController; aborted from close() so shutdown is prompt. */
+  let activeAjaxAbort = null;
+
   async function ajaxGet(extra, timeoutMs) {
     const ac = new AbortController();
+    activeAjaxAbort = ac;
     const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {
       const res = await fetch(ajaxUrl(extra), {
@@ -111,6 +115,16 @@ export async function connectSente(opts) {
       return text;
     } finally {
       clearTimeout(timer);
+      if (activeAjaxAbort === ac) activeAjaxAbort = null;
+    }
+  }
+
+  function abortActiveAjax() {
+    if (!activeAjaxAbort) return;
+    try {
+      activeAjaxAbort.abort();
+    } catch {
+      /* ignore */
     }
   }
 
@@ -206,11 +220,13 @@ export async function connectSente(opts) {
           if (stopped || state.closed) break;
           log(`Sente AJAX poll error: ${err.message || err}`);
           await sleep(backoff);
+          if (stopped || state.closed) break;
           backoff = Math.min(backoff * 2, 4_000);
           try {
             const text = await ajaxGet({ 'handshake?': 'true' }, 30_000);
             handlePacked(state, text);
           } catch (reErr) {
+            if (stopped || state.closed) break;
             log(`Sente AJAX re-handshake error: ${reErr.message || reErr}`);
           }
         }
@@ -221,6 +237,7 @@ export async function connectSente(opts) {
         stopped = true;
         state.closed = true;
         state.open = false;
+        abortActiveAjax();
         return loop.catch(() => {});
       },
     };

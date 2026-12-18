@@ -159,6 +159,7 @@ async function resetSession(page, jvmPort) {
   await page.goto(indexUrl);
   await page.waitForFunction(
     () => document.querySelector('input.url') != null,
+    null,
     { timeout: 60_000 }
   );
   await gotoConnectionPage(page);
@@ -172,6 +173,7 @@ async function waitForFrontReady(page, dumpLogs) {
   try {
     await page.waitForFunction(
       () => document.querySelector('input.url') != null,
+      null,
       { timeout: 90_000 }
     );
   } catch (err) {
@@ -196,6 +198,7 @@ async function waitForFrontReady(page, dumpLogs) {
     await page.goto(indexUrl);
     await page.waitForFunction(
       () => document.querySelector('input.url') != null,
+      null,
       { timeout: 90_000 }
     );
   }

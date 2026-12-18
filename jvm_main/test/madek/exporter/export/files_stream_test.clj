@@ -1,0 +1,139 @@
+(ns madek.exporter.export.files-stream-test
+  "Unit tests for data-stream resume / Content-Range / socket-timeout handling."
+  (:require
+   [clojure.java.io :as io]
+   [clojure.test :refer [deftest is testing]]
+   [madek.exporter.export.files :as files]
+   [madek.exporter.state :as state])
+  (:import
+   [java.io ByteArrayInputStream]
+   [java.net SocketTimeoutException]))
+
+(def ^:private payload
+  (byte-array (map byte (range 27))))
+
+(defn- tmp-path []
+  (str (System/getProperty "java.io.tmpdir")
+       "/madek-files-stream-"
+       (System/nanoTime)
+       ".bin"))
+
+(defn- stream-response
+  [status body-bytes headers]
+  {:status status
+   :headers headers
+   :body (ByteArrayInputStream. body-bytes)})
+
+(deftest incompatible-content-range-does-not-append-duplicate-prefix
+  (testing "206 with Content-Range starting at 0 while 10 bytes exist rewrites cleanly"
+    (let [path (tmp-path)
+          written-prefix (byte-array (take 10 payload))
+          bad-full payload
+          good-full payload
+          calls (atom [])
+          first (stream-response
+                 200
+                 written-prefix
+                 {"content-length" (str (alength payload))})
+          ;; Server wrongly returns bytes 0-26 while client asked for bytes=10-
+          bad-206 (stream-response
+                   206
+                   bad-full
+                   {"content-range" (str "bytes 0-" (dec (alength payload))
+                                         "/" (alength payload))
+                    "content-length" (str (alength payload))})
+          rewrite-200 (stream-response
+                       200
+                       good-full
+                       {"content-length" (str (alength good-full))})
+          refetch! (fn [headers]
+                     (swap! calls conj headers)
+                     (if (get headers "Range")
+                       bad-206
+                       rewrite-200))]
+      (try
+        (reset! state/db {:download {:cancel-requested false
+                                     :download-generation 1}})
+        (is (= (alength payload)
+               (files/save-http-stream! first path nil refetch!)))
+        (is (= (seq payload)
+               (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path)))))
+            "file must not contain a duplicated prefix")
+        (is (some nil? @calls)
+            "incompatible 206 should trigger a full rewrite refetch")
+        (finally
+          (.delete (io/file path)))))))
+
+(deftest matching-content-range-appends-remainder
+  (let [path (tmp-path)
+        first-bytes (byte-array (take 10 payload))
+        rest-bytes (byte-array (drop 10 payload))
+        first (stream-response
+               200
+               first-bytes
+               {"content-length" (str (alength payload))})
+        resume (stream-response
+                206
+                rest-bytes
+                {"content-range" (str "bytes 10-" (dec (alength payload))
+                                      "/" (alength payload))
+                 "content-length" (str (alength rest-bytes))})
+        refetch! (fn [_] resume)]
+    (try
+      (reset! state/db {:download {:cancel-requested false
+                                   :download-generation 1}})
+      (is (= (alength payload)
+             (files/save-http-stream! first path nil refetch!)))
+      (is (= (seq payload)
+             (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path))))))
+      (finally
+        (.delete (io/file path))))))
+
+(deftest socket-timeout-mid-stream-resumes
+  (testing "SocketTimeoutException is retryable, not treated as cancel"
+    (let [path (tmp-path)
+          first-bytes (byte-array (take 10 payload))
+          rest-bytes (byte-array (drop 10 payload))
+          pos (atom 0)
+          failed (atom false)
+          first {:status 200
+                 :headers {"content-length" (str (alength payload))}
+                 :body (proxy [java.io.InputStream] []
+                         (read
+                           ([]
+                            (let [buf (byte-array 1)
+                                  n (.read this buf 0 1)]
+                              (if (neg? n) -1 (bit-and 0xff (aget buf 0)))))
+                           ([^bytes buf]
+                            (.read this buf 0 (alength buf)))
+                           ([^bytes buf off len]
+                            (cond
+                              @failed
+                              (throw (SocketTimeoutException. "read timed out"))
+
+                              (>= @pos (alength first-bytes))
+                              (do
+                                (reset! failed true)
+                                (throw (SocketTimeoutException. "read timed out")))
+
+                              :else
+                              (let [n (min len (- (alength first-bytes) @pos))]
+                                (System/arraycopy first-bytes @pos buf off n)
+                                (swap! pos + n)
+                                n)))))}
+          resume (stream-response
+                  206
+                  rest-bytes
+                  {"content-range" (str "bytes 10-" (dec (alength payload))
+                                        "/" (alength payload))
+                   "content-length" (str (alength rest-bytes))})
+          refetch! (fn [_] resume)]
+      (try
+        (reset! state/db {:download {:cancel-requested false
+                                     :download-generation 1}})
+        (is (= (alength payload)
+               (files/save-http-stream! first path nil refetch!)))
+        (is (= (seq payload)
+               (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path))))))
+        (finally
+          (.delete (io/file path)))))))

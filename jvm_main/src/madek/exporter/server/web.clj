@@ -329,52 +329,66 @@
   (when (and (number? start) (number? end))
     (max 0 (quot (- end start) 1000))))
 
-(defn- start-api-segment! [label]
-  (let [now (now-ms)]
-    (swap! state/db
-           (fn [db]
-             (let [timing (or (get-in db [:download :api-timings label]) {})]
-               (-> db
-                   (assoc-in [:download :api-timings label :ms] (or (:ms timing) 0))
-                   (assoc-in [:download :api-timings label :running] true)
-                   (assoc-in [:download :api-timings label :segment-started-at] now)))))))
+(defn- timing-owned-by?
+  "True when `gen` still owns the current download (or gen is unbound)."
+  [db gen]
+  (or (nil? gen)
+      (= gen (get-in db [:download :download-generation]))))
 
-(defn- stop-api-segment! [label]
+(defn- start-api-segment! [label gen]
   (let [now (now-ms)]
     (swap! state/db
            (fn [db]
-             (let [timing (or (get-in db [:download :api-timings label]) {})
-                   started (:segment-started-at timing)
-                   ms (or (:ms timing) 0)
-                   add (if (and (:running timing) (number? started))
-                         (max 0 (- now started))
-                         0)
-                   total (+ ms add)]
-               (-> db
-                   (assoc-in [:download :api-timings label :ms] total)
-                   (assoc-in [:download :api-timings label :seconds] (quot total 1000))
-                   (assoc-in [:download :api-timings label :running] false)
-                   (assoc-in [:download :api-timings label :segment-started-at] nil)))))))
+             (if-not (timing-owned-by? db gen)
+               db
+               (let [timing (or (get-in db [:download :api-timings label]) {})]
+                 (-> db
+                     (assoc-in [:download :api-timings label :ms] (or (:ms timing) 0))
+                     (assoc-in [:download :api-timings label :running] true)
+                     (assoc-in [:download :api-timings label :segment-started-at] now))))))))
+
+(defn- stop-api-segment! [label gen]
+  (let [now (now-ms)]
+    (swap! state/db
+           (fn [db]
+             (if-not (timing-owned-by? db gen)
+               db
+               (let [timing (or (get-in db [:download :api-timings label]) {})
+                     started (:segment-started-at timing)
+                     ms (or (:ms timing) 0)
+                     add (if (and (:running timing) (number? started))
+                           (max 0 (- now started))
+                           0)
+                     total (+ ms add)]
+                 (-> db
+                     (assoc-in [:download :api-timings label :ms] total)
+                     (assoc-in [:download :api-timings label :seconds] (quot total 1000))
+                     (assoc-in [:download :api-timings label :running] false)
+                     (assoc-in [:download :api-timings label :segment-started-at] nil))))))))
 
 (defn- with-api-timing [label thunk]
-  (start-api-segment! label)
-  (try
-    (thunk)
-    (finally
-      (stop-api-segment! label))))
+  (let [gen (or control/*download-generation* (control/current-generation))]
+    (start-api-segment! label gen)
+    (try
+      (thunk)
+      (finally
+        (stop-api-segment! label gen)))))
 
 (defn- finish-download-timing! []
-  (doseq [label [:api :api-v2]]
-    (when (get-in @state/db [:download :api-timings label :running])
-      (stop-api-segment! label)))
-  (let [now (now-ms)
-        started (get-in @state/db [:download :download-started-at])]
-    (swap! state/db
-           (fn [db]
-             (-> db
-                 (assoc-in [:download :download-finished-at] now)
-                 (assoc-in [:download :download-seconds]
-                           (or (seconds-between started now) 0)))))))
+  (let [gen (or control/*download-generation* (control/current-generation))]
+    (doseq [label [:api :api-v2]]
+      (when (get-in @state/db [:download :api-timings label :running])
+        (stop-api-segment! label gen)))
+    (let [now (now-ms)
+          started (get-in @state/db [:download :download-started-at])]
+      (swap! state/db
+             (fn [db]
+               (if-not (timing-owned-by? db gen)
+                 db
+                 (-> db
+                     (assoc-in [:download :download-finished-at] now)
+                     (assoc-in [:download :download-seconds]
+                               (or (seconds-between started now) 0)))))))))
 
 (defn- mark-download-cancelled! []
   (finish-download-timing!)

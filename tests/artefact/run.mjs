@@ -456,9 +456,11 @@ async function closePackagedApp(app, client) {
 }
 
 async function waitForFrontReady(page) {
-  await page.waitForFunction(() => document.querySelector('input.url') != null, {
-    timeout: 90_000,
-  });
+  await page.waitForFunction(
+    () => document.querySelector('input.url') != null,
+    null,
+    { timeout: 90_000 }
+  );
   await page.evaluate(() => {
     localStorage.setItem('madek-exporter-locale', 'en');
   });
@@ -469,9 +471,11 @@ async function waitForFrontReady(page) {
   if (!isEnglish) {
     const indexUrl = page.url();
     await page.goto(indexUrl);
-    await page.waitForFunction(() => document.querySelector('input.url') != null, {
-      timeout: 90_000,
-    });
+    await page.waitForFunction(
+      () => document.querySelector('input.url') != null,
+      null,
+      { timeout: 90_000 }
+    );
   }
 }
 
@@ -611,6 +615,7 @@ async function selectExportPrefix(page, prefixMetaKey) {
       const el = document.querySelector('.prefix-picker .prefix-dropdown-toggle');
       return el && !el.disabled;
     },
+    null,
     { timeout: UI_STEP_MS }
   );
 
@@ -729,7 +734,7 @@ async function pauseOnConfigView(page, { routeDir, recursive, mediaFiles, prefix
 
 async function runExportWizardUi(
   page,
-  { entityUrl, targetDir, routeDir, recursive, mediaFiles, prefix, timeoutMs }
+  { entityUrl, targetDir, routeDir, recursive, mediaFiles, prefix, timeoutMs, client }
 ) {
   const urlInput = page.locator('section.pre-download-check input[type="url"]');
   // UUID URLs never POST /download/resolve-url. Waiting after Step 2 used to
@@ -815,9 +820,28 @@ async function runExportWizardUi(
     name: /Download \/ Export Finished/i,
   });
   const deadline = Date.now() + timeoutMs;
+  let perfEntries = [];
+  let lastPerfAt = 0;
   while (Date.now() < deadline) {
+    if (client && Date.now() - lastPerfAt >= 2_000) {
+      try {
+        const merged = await mergePerformanceCapture(client, routeDir, perfEntries);
+        perfEntries = merged.entries;
+        lastPerfAt = Date.now();
+      } catch {
+        /* keep prior entries; final snapshot retries */
+      }
+    }
     if (await finishedHeading.isVisible().catch(() => false)) {
-      return { resolveHttp, step1Res, startRes };
+      if (client) {
+        try {
+          const merged = await mergePerformanceCapture(client, routeDir, perfEntries);
+          perfEntries = merged.entries;
+        } catch {
+          /* final merge below may still succeed */
+        }
+      }
+      return { resolveHttp, step1Res, startRes, perfEntries };
     }
     throwIfPaused();
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -864,22 +888,51 @@ async function waitUntil(predicate, timeoutMs, label) {
   throw new Error(`${label} timed out after ${timeoutMs}ms`);
 }
 
-async function snapshotRouteProgress({ client, sente, routeDir }) {
+function performanceEntryList(body) {
+  if (Array.isArray(body)) return body;
+  if (body && typeof body === 'object' && Array.isArray(body.entries)) return body.entries;
+  return [];
+}
+
+/**
+ * Merge /debug/performance entries by id so dual exports keep api history
+ * even after the JVM ring buffer (1000) rotates during api-v2.
+ */
+async function mergePerformanceCapture(client, routeDir, priorEntries = []) {
+  const byId = new Map();
+  for (const entry of priorEntries) {
+    if (entry && entry.id != null) byId.set(entry.id, entry);
+  }
+  const perfRes = await client.request('/debug/performance', { method: 'GET' });
+  const perfBody =
+    perfRes.body && typeof perfRes.body === 'object'
+      ? perfRes.body
+      : { status: perfRes.status, body: perfRes.body };
+  for (const entry of performanceEntryList(perfBody)) {
+    if (entry && entry.id != null) byId.set(entry.id, entry);
+  }
+  const entries = [...byId.values()].sort((a, b) => Number(a.id) - Number(b.id));
+  const merged =
+    perfBody && typeof perfBody === 'object' && !Array.isArray(perfBody)
+      ? { ...perfBody, entries }
+      : { entries };
+  writeJson(path.join(routeDir, 'performance.json'), merged, fs);
+  return { ok: perfRes.ok, status: perfRes.status, entries };
+}
+
+async function snapshotRouteProgress({ client, sente, routeDir, perfEntries = [] }) {
   try {
     writeJson(path.join(routeDir, 'state.json'), downloadSnapshot(sente?.getDb()), fs);
   } catch {
     /* ignore */
   }
-  if (!client) return;
+  if (!client) return perfEntries;
   try {
-    const perfRes = await client.request('/debug/performance', { method: 'GET' });
-    const perfBody =
-      perfRes.body && typeof perfRes.body === 'object'
-        ? perfRes.body
-        : { status: perfRes.status, body: perfRes.body };
-    writeJson(path.join(routeDir, 'performance.json'), perfBody, fs);
+    const merged = await mergePerformanceCapture(client, routeDir, perfEntries);
+    return merged.entries;
   } catch {
     /* JVM may already be gone */
+    return perfEntries;
   }
 }
 
@@ -1055,15 +1108,18 @@ async function main() {
           log(`DELETE /debug/performance HTTP ${clearPerf.status}`);
         }
 
-        const { resolveHttp, step1Res, startRes } = await runExportWizardUi(page, {
-          entityUrl,
-          targetDir: downloadDir,
-          routeDir,
-          recursive: options.recursive,
-          mediaFiles: options.mediaFiles,
-          prefix: options.prefix,
-          timeoutMs,
-        });
+        const { resolveHttp, step1Res, startRes, perfEntries: wizardPerf } =
+          await runExportWizardUi(page, {
+            entityUrl,
+            targetDir: downloadDir,
+            routeDir,
+            recursive: options.recursive,
+            mediaFiles: options.mediaFiles,
+            prefix: options.prefix,
+            timeoutMs,
+            client,
+          });
+        let perfEntries = wizardPerf || [];
         if (!resolveHttp.ok) failRoute(`resolve-url HTTP ${resolveHttp.status}`);
         if (!step1Res.ok && !routeFailed) failRoute(`step1 HTTP ${step1Res.status}`);
         if (startRes.status !== 202 && !routeFailed) {
@@ -1077,7 +1133,7 @@ async function main() {
             `Sente download-finished for ${index}`
           );
         } catch {
-          /* UI already showed finished; keep going with current snapshot */
+          /* fall through — missing finished flag is a capture failure below */
         }
 
         const db = sente.getDb();
@@ -1085,28 +1141,23 @@ async function main() {
         const reason = downloadFailedReason(db);
         if (reason && !routeFailed) failRoute(reason);
         if (!downloadFinished(db) && !routeFailed) {
-          // UI finished heading is the source of truth if Sente lagged.
-          writeJson(
-            path.join(routeDir, 'state.json'),
-            {
-              download: {
-                ...(db?.download || {}),
-                'download-finished': true,
-              },
-              connection: db?.connection ?? null,
-            },
-            fs
+          // Do not invent download-finished: the finished heading also appears
+          // after mark-download-failed!, and a stale Sente snapshot can hide errors.
+          failRoute(
+            `Sente download-finished missing after export UI finished (capture incomplete)`
           );
         }
 
-        const perfRes = await client.request('/debug/performance', { method: 'GET' });
-        const perfBody =
-          perfRes.body && typeof perfRes.body === 'object'
-            ? perfRes.body
-            : { status: perfRes.status, body: perfRes.body };
-        writeJson(path.join(routeDir, 'performance.json'), perfBody, fs);
-        if (!perfRes.ok && !routeFailed) {
-          failRoute(`GET /debug/performance HTTP ${perfRes.status}`);
+        try {
+          const merged = await mergePerformanceCapture(client, routeDir, perfEntries);
+          perfEntries = merged.entries;
+          if (!merged.ok && !routeFailed) {
+            failRoute(`GET /debug/performance HTTP ${merged.status}`);
+          }
+        } catch (err) {
+          if (!routeFailed) {
+            failRoute(`GET /debug/performance failed: ${err.message || err}`);
+          }
         }
 
         if (exportDefaults.api === 'both') {

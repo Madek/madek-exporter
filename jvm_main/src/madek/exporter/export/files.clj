@@ -15,8 +15,9 @@
    [madek.exporter.utils :as utils :refer [deep-merge presence]])
 
   (:import
-   [java.io File FileOutputStream IOException InputStream OutputStream]
-   [java.lang InterruptedException]))
+   [java.io File FileOutputStream IOException InputStream InterruptedIOException OutputStream]
+   [java.lang InterruptedException]
+   [java.net SocketTimeoutException]))
 ;### title and prefix #########################################################
 
 (defn get-prefix [prefix-meta-key media-resource]
@@ -86,23 +87,47 @@
       (Long/parseLong (str raw))
       (catch Exception _ nil))))
 
-(defn- header-content-range-total [response]
+(defn- parse-content-range
+  "Parse `Content-Range: bytes start-end/total` (total may be `*`).
+  Returns `{:start :end :total}` with `:total` nil when unknown."
+  [response]
   (when-let [raw (header-ci (:headers response) "content-range")]
-    (when-let [[_ total] (re-find #"/(\d+)\s*$" (str raw))]
+    (when-let [[_ start end total]
+               (re-find #"(?i)bytes\s+(\d+)-(\d+)/(\d+|\*)" (str raw))]
       (try
-        (Long/parseLong total)
+        {:start (Long/parseLong start)
+         :end (Long/parseLong end)
+         :total (when-not (= total "*") (Long/parseLong total))}
         (catch Exception _ nil)))))
+
+(defn- header-content-range-total [response]
+  (or (:total (parse-content-range response))
+      (when-let [raw (header-ci (:headers response) "content-range")]
+        (when-let [[_ total] (re-find #"(?i)bytes\s+\*/(\d+)\s*$" (str raw))]
+          (try
+            (Long/parseLong total)
+            (catch Exception _ nil))))))
+
+(defn- content-range-matches-written?
+  "True when a 206 body's Content-Range starts at `written`."
+  [response written]
+  (when-let [{:keys [start total]} (parse-content-range response)]
+    (and (= start written)
+         (or (nil? total) (>= total written)))))
 
 (defn- cancelled-error? [e]
   (or (= :download-cancelled (:type (ex-data e)))
       (control/cancel-requested?)))
 
 (defn- interrupt-error? [e]
+  "True for thread interrupts. Socket timeouts are IO failures (retry/resume),
+  even though SocketTimeoutException extends InterruptedIOException."
   (loop [x e]
     (cond
       (nil? x) false
       (instance? InterruptedException x) true
-      (instance? java.io.InterruptedIOException x) true
+      (instance? SocketTimeoutException x) false
+      (instance? InterruptedIOException x) true
       :else (recur (.getCause x)))))
 
 (defn- retryable-stream-error? [e]
@@ -210,7 +235,9 @@
 
 (defn- resume-stream-response!
   "GET the remainder with Range. Retries failed resume requests without
-  recopying a closed body. Returns `{:response :attempt :rewrite?}`."
+  recopying a closed body. Returns `{:response :attempt :rewrite?}`.
+  A 206 is appended only when Content-Range starts at `written`; otherwise
+  the body is closed and a full rewrite is attempted."
   [refetch! path written attempt]
   (loop [attempt attempt]
     (when (>= attempt stream-resume-retries)
@@ -230,8 +257,36 @@
         (recur (inc attempt))
         (let [next-status (:status next)]
           (cond
-            (= 206 next-status)
+            (and (= 206 next-status)
+                 (content-range-matches-written? next written))
             {:response next :attempt (inc attempt) :rewrite? false}
+
+            (= 206 next-status)
+            (do
+              (close-stream-body! next)
+              (logging/warn "data-stream resume Content-Range incompatible; rewriting"
+                            {:path path :written written
+                             :content-range (header-ci (:headers next) "content-range")
+                             :attempt (inc attempt)})
+              (let [full (try
+                           (refetch! nil)
+                           (catch Exception e
+                             (if (or (cancelled-error? e) (interrupt-error? e))
+                               (throw e)
+                               (do (logging/warn "data-stream rewrite request failed"
+                                                 {:path path :attempt (inc attempt)
+                                                  :error (.getMessage e)})
+                                   nil))))]
+                (cond
+                  (and full (= 200 (:status full)))
+                  {:response full :attempt (inc attempt) :rewrite? true}
+
+                  full
+                  (do (close-stream-body! full)
+                      (recur (inc attempt)))
+
+                  :else
+                  (recur (inc attempt)))))
 
             (= 200 next-status)
             {:response next :attempt (inc attempt) :rewrite? true}
@@ -257,9 +312,16 @@
           written 0
           attempt 0
           rewrite? true]
-     (ensure-not-cancelled!)
+     (try
+       (ensure-not-cancelled!)
+       (catch Exception e
+         (close-stream-body! response)
+         (throw e)))
      (let [status (:status response)
-           append? (and (not rewrite?) (= 206 status) (pos? written))
+           append? (and (not rewrite?)
+                        (= 206 status)
+                        (pos? written)
+                        (content-range-matches-written? response written))
            {:keys [this-copy file-total]} (stream-copy-lengths response written
                                                                (or rewrite? (not append?)))
            start-n (if append? written 0)

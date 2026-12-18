@@ -151,8 +151,22 @@ function availabilityOf(connectBody) {
   return undefined;
 }
 
-function isBothAvailability(value) {
-  return normalizeToken(value) === 'both';
+function normalizeApiMode(value) {
+  const token = normalizeToken(value).replace(/_/g, '-');
+  if (!token || token === 'both') return 'both';
+  if (token === 'api' || token === 'api-v1' || token === 'v1') return 'api';
+  if (token === 'api-v2' || token === 'v2') return 'api-v2';
+  return 'both';
+}
+
+/** Connect availability must match the selected export mode (or be `both`). */
+function availabilityAllows(availability, apiMode) {
+  const mode = normalizeApiMode(apiMode);
+  const avail = normalizeToken(availability);
+  if (mode === 'both') return avail === 'both';
+  if (mode === 'api') return avail === 'both' || avail === 'api';
+  if (mode === 'api-v2') return avail === 'both' || avail === 'api-v2';
+  return false;
 }
 
 function readJson(filePath) {
@@ -624,7 +638,8 @@ function comparePassed(compareSnap) {
   return { ok: reasons.length === 0, reasons };
 }
 
-function analyzeConnect(runDir, failures) {
+function analyzeConnect(runDir, failures, apiMode = 'both') {
+  const mode = normalizeApiMode(apiMode);
   const file = path.join(runDir, 'connect.json');
   const result = {
     pass: false,
@@ -653,11 +668,13 @@ function analyzeConnect(runDir, failures) {
     result.reasons.push(`connect HTTP status ${status ?? 'missing'} is not 2xx`);
   }
   result.availability = availabilityOf(body) ?? null;
-  if (!isBothAvailability(result.availability)) {
+  if (!availabilityAllows(result.availability, mode)) {
+    const expected =
+      mode === 'both' ? 'both' : `${mode} or both`;
     result.reasons.push(
       `connect availability is ${
         result.availability == null ? 'missing' : JSON.stringify(result.availability)
-      }, expected both`
+      }, expected ${expected}`
     );
   }
 
@@ -954,14 +971,14 @@ function main(argv) {
   }
 
   const failures = [];
-  const connect = analyzeConnect(runDir, failures);
+  const apiMode = meta?.exportOptions?.api || 'both';
+  const connect = analyzeConnect(runDir, failures, apiMode);
   const routes = listRouteDirs(runDir);
   const results = [];
   if (routes.length === 0) {
     failures.push('no route directories under routes/');
   } else {
     for (const route of routes) {
-      const apiMode = meta?.exportOptions?.api || 'both';
       results.push(analyzeRoute(route, failures, apiMode));
     }
   }
