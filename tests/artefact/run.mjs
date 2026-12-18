@@ -671,18 +671,13 @@ async function selectExportPrefix(page, prefixMetaKey) {
 
   const filter = menu.locator('input[type="search"]');
   await filter.fill(prefixMetaKey);
-  const row = menu.locator('tbody tr[role="option"]').filter({
-    has: page.locator('code.meta-key-id', { hasText: prefixMetaKey }),
-  });
-  const count = await row.count();
-  if (count === 0) {
-    throw new Error(`prefix meta-key not available: ${prefixMetaKey}`);
-  }
-  const exact = row.filter({
+  const exact = menu.locator('tbody tr[role="option"]').filter({
     has: page.locator('code.meta-key-id', { hasText: new RegExp(`^${escapeRegExp(prefixMetaKey)}$`) }),
   });
-  const target = (await exact.count()) > 0 ? exact.first() : row.first();
-  await target.click();
+  if ((await exact.count()) === 0) {
+    throw new Error(`prefix meta-key not available: ${prefixMetaKey}`);
+  }
+  await exact.first().click();
   await menu.waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => {});
   await picker
     .filter({ hasNotText: /NO META-KEY PREFIX/i })
@@ -715,7 +710,11 @@ async function assertStep3Options(page, options) {
     );
   }
   if (options.prefix) {
-    if (!prefixText.includes(options.prefix)) {
+    const shownPrefix = await summary
+      .locator('p', { hasText: /^Meta-key used for prefixing entities:/i })
+      .locator('code')
+      .allTextContents();
+    if (shownPrefix.length !== 1 || shownPrefix[0] !== options.prefix) {
       throw new Error(`Step 3 prefix is ${JSON.stringify(prefixText.trim())}, expected ${options.prefix}`);
     }
   } else if (!/\bnone\b/i.test(prefixText)) {

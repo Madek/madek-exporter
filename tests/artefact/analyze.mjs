@@ -588,32 +588,17 @@ function failedDownloadBodyEntries(entries, stateSnap) {
     }
   }
 
+  const compatible = streams.filter((entry) => {
+    const url = String(pick(entry, KEY_ALIASES.url) || '');
+    return (!fileIds.length || fileIds.some((id) => pathOfUrl(url).split('/').includes(id))) &&
+      (!apiLabels.length || apiLabels.includes(apiFamily(url)));
+  });
   const sizeMatches = sizes
-    ? streams.filter((entry) => headerContentLength(pick(entry, KEY_ALIASES.headers)) === sizes.expected)
+    ? compatible.filter((entry) => headerContentLength(pick(entry, KEY_ALIASES.headers)) === sizes.expected)
     : [];
-  const idMatches = fileIds.length
-    ? streams.filter((entry) => fileIds.some((id) => String(pick(entry, KEY_ALIASES.url) || '').includes(id)))
-    : [];
-
-  let matched = [];
-  if (sizeMatches.length === 1) {
-    matched = sizeMatches;
-  } else if (sizeMatches.length > 1) {
-    let narrowed = sizeMatches.filter((entry) =>
-      fileIds.some((id) => String(pick(entry, KEY_ALIASES.url) || '').includes(id))
-    );
-    if (narrowed.length > 1 && apiLabels.length === 1) {
-      narrowed = narrowed.filter((entry) => apiFamily(pick(entry, KEY_ALIASES.url)) === apiLabels[0]);
-    }
-    matched = narrowed.length === 1 ? narrowed : [];
-  } else if (idMatches.length === 1) {
-    matched = idMatches;
-  } else if (idMatches.length > 1 && apiLabels.length === 1) {
-    const narrowed = idMatches.filter(
-      (entry) => apiFamily(pick(entry, KEY_ALIASES.url)) === apiLabels[0]
-    );
-    matched = narrowed.length === 1 ? narrowed : [];
-  }
+  const matched = sizeMatches.length === 1
+    ? sizeMatches
+    : fileIds.length && compatible.length === 1 ? compatible : [];
 
   if (matched.length === 1) {
     return matched.map((entry) => failedRequestFromEntry(entry, errorText));

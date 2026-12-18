@@ -135,6 +135,8 @@ The runner uses the local zip in `target/dist/` for this OS and architecture (`M
 
 At the end of `./bin/test-artefact-run`, the same check runs automatically and prints a summary last: host, zip, duration, connect, then each route with title, URL, export options, timing, `/api` and `/api-v2` 2xx counts, compare counts, and every failed Madek request. Truncated file downloads count as failed requests even when the HTTP status was 200. The run fails if capture failed, any captured Madek request failed, or `/api` or `/api-v2` did not succeed. A failed run, or Ctrl+C / interrupt, pauses capture, leaves the packaged app and JVM open so Debug → Performance and Failed requests can still be inspected, and still prints that summary. The same text is written to `summary.txt` in the run directory. Results go under `tmp/artefact-tests/`. `./bin/test-artefact-analyze` defaults to the latest run; pass a run directory to check a specific one.
 
+On headless Linux, a failed or paused run keeps `xvfb-run` alive until the app closes; the runner prints its display and X authority path for inspection.
+
 Login coverage (fake API, JVM connect, Playwright UI) mirrors Madek `/api`:
 
 | Credentials | Result |

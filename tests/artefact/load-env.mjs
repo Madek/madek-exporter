@@ -41,7 +41,7 @@ export function parseEnvFile(filePath) {
 export function loadRepoEnv(repoRoot) {
   const parsed = parseEnvFile(path.join(repoRoot, '.env'));
   for (const [key, value] of Object.entries(parsed)) {
-    if (process.env[key] == null || process.env[key] === '') {
+    if (process.env[key] == null) {
       process.env[key] = value;
     }
   }

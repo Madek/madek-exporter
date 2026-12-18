@@ -32,7 +32,7 @@ load_dotenv() {
     key="${key%"${key##*[![:space:]]}"}"
     key="${key#"${key%%[![:space:]]*}"}"
     [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
-    if [[ "${!key+x}" == x && -n "${!key}" ]]; then
+    if [[ "${!key+x}" == x ]]; then
       continue
     fi
     value="${value#"${value%%[![:space:]]*}"}"
@@ -415,8 +415,8 @@ fi
 
 KEEP_APP=1
 printf 'keep\n' >"${RUN_DIR}/keep-app"
-# Detach the Playwright driver so this script can exit while the app stays up.
-if [[ -n "${DRIVER_PID}" ]]; then
+# xvfb-run must remain alive while the retained app uses its display.
+if [[ -n "${DRIVER_PID}" && "${ARTEFACT_XVFB:-}" != 1 ]]; then
   disown "$DRIVER_PID" 2>/dev/null || true
 fi
 echo "$RUN_DIR"
@@ -434,6 +434,12 @@ else
   log "FAIL ${RUN_DIR}"
 fi
 print_summary
+if [[ "${ARTEFACT_XVFB:-}" == 1 ]] && kill -0 "$DRIVER_PID" >/dev/null 2>&1; then
+  log "keeping Xvfb display ${DISPLAY} alive until the app closes (XAUTHORITY=${XAUTHORITY:-})"
+  while kill -0 "$DRIVER_PID" >/dev/null 2>&1; do
+    wait "$DRIVER_PID" 2>/dev/null || true
+  done
+fi
 if [[ "$INTERRUPTED" -ge 1 ]]; then
   exit 130
 fi

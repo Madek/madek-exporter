@@ -5,7 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import path from 'node:path';
+import fs from 'node:fs';
 import { applyPatch } from './patch.mjs';
 import { unpackSente, isHandshake } from './edn.mjs';
 
@@ -299,9 +299,9 @@ export function downloadFinishedForTarget(db, targetDir) {
     db?.download?.[':target-directory'];
   if (raw == null || raw === '') return false;
   try {
-    return path.resolve(String(raw)) === path.resolve(String(targetDir));
+    return fs.realpathSync(String(raw)) === fs.realpathSync(String(targetDir));
   } catch {
-    return String(raw) === String(targetDir);
+    return false;
   }
 }
 
