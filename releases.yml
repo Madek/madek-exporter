@@ -17,7 +17,8 @@
     * Speaking/custom URLs: prefer the Madek API (`/api-v2/custom_urls/:slug`, then `/api/media-entries/:slug` or `/api/collections/:slug`) and fall back to HTML (`og:url` / React show props).
     * Live artefact tests (`./bin/test-artefact-run`) drive the packaged zip UI against a real Madek host. `MADEK_EXPORT_API` selects `api`, `api-v2`, or `both` (default `both`). A failed run, or Ctrl+C, pauses capture and leaves the packaged app and JVM open so download details remain inspectable.
     * Live artefact analysis treats truncated file downloads as failed requests even when the HTTP status was 200, prints a full run summary last, and writes `summary.txt`.
-    * i18n: download stop-timer strings for DE/EN; update FR/IT/ES/ZH.
+    * Help → About: note that Madek-Exporter provides access to Madek from both inside and outside the ZHdK network.
+    * i18n: download stop-timer and Help → About access-note strings for DE/EN; update FR/IT/ES/ZH.
     * Tests: live artefact run/analyze against the local OS zip; Playwright export e2e asserts the stop timer; speaking-URL resolve prefers API `custom_urls` then HTML fallback.
 
     Notes

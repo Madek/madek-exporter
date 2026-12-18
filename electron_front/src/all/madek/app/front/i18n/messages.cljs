@@ -283,6 +283,7 @@
 
    ;; about
    :about/title "About the Madek-Exporter"
+   :about/access-note "Madek-Exporter provides access to Madek from both inside and outside the ZHdK network."
    :about/version-release "Version and Release"
    :about/version-prefix "Version "
    :about/electron-components "Electron Components"
@@ -652,6 +653,7 @@
    :download/debug-failed-requests "Debug: fehlgeschlagene api / api-v2 Antworten vergleichen"
 
    :about/title "Über den Madek-Exporter"
+   :about/access-note "Der Madek-Exporter ermöglicht den Zugriff auf Madek sowohl innerhalb als auch ausserhalb des ZHdK-Netzwerks."
    :about/version-release "Version und Release"
    :about/version-prefix "Version "
    :about/electron-components "Electron-Komponenten"
@@ -1021,6 +1023,7 @@
    :download/debug-failed-requests "Debug : comparer les réponses api / api-v2 en échec"
 
    :about/title "À propos du Madek-Exporter"
+   :about/access-note "Madek-Exporter permet d'accéder à Madek aussi bien depuis l'intérieur que depuis l'extérieur du réseau ZHdK."
    :about/version-release "Version et release"
    :about/version-prefix "Version "
    :about/electron-components "Composants Electron"
@@ -1390,6 +1393,7 @@
    :download/debug-failed-requests "Debug: confronta le risposte api / api-v2 non riuscite"
 
    :about/title "Informazioni su Madek-Exporter"
+   :about/access-note "Madek-Exporter consente l'accesso a Madek sia dall'interno che dall'esterno della rete ZHdK."
    :about/version-release "Versione e release"
    :about/version-prefix "Versione "
    :about/electron-components "Componenti Electron"
@@ -1759,6 +1763,7 @@
    :download/debug-failed-requests "Debug: comparar respuestas api / api-v2 fallidas"
 
    :about/title "Acerca de Madek-Exporter"
+   :about/access-note "Madek-Exporter permite acceder a Madek tanto desde dentro como desde fuera de la red de la ZHdK."
    :about/version-release "Versión y release"
    :about/version-prefix "Versión "
    :about/electron-components "Componentes de Electron"
@@ -2127,6 +2132,7 @@
    :download/debug-failed-requests "调试：比较失败的 api / api-v2 响应"
 
    :about/title "关于 Madek-Exporter"
+   :about/access-note "Madek-Exporter 支持从 ZHdK 内部网络和外部网络访问 Madek。"
    :about/version-release "版本与发布"
    :about/version-prefix "版本 "
    :about/electron-components "Electron 组件"
