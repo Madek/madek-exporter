@@ -384,7 +384,10 @@ function waitForJvmResponse(page, { method, pathRe, timeoutMs, ignorePause = fal
     },
     { timeout: timeoutMs }
   );
-  if (ignorePause) return responseWait;
+  if (ignorePause) {
+    responseWait.catch(() => {});
+    return responseWait;
+  }
 
   const pauseWait = waitForPause(timeoutMs);
   const raced = Promise.race([responseWait, pauseWait]).finally(() => {
