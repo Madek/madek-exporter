@@ -971,6 +971,21 @@ function main(argv) {
   }
 
   const failures = [];
+  const captureStatusPath = path.join(runDir, 'capture-status');
+  if (fs.existsSync(captureStatusPath)) {
+    let captureStatus = '';
+    try {
+      captureStatus = fs.readFileSync(captureStatusPath, 'utf8').trim();
+    } catch (err) {
+      failures.push(`capture-status unreadable: ${err.message}`);
+    }
+    if (captureStatus && captureStatus !== '0') {
+      failures.push(
+        `capture-status is ${JSON.stringify(captureStatus)} (driver recorded failure or pause)`
+      );
+    }
+  }
+
   const apiMode = meta?.exportOptions?.api || 'both';
   const connect = analyzeConnect(runDir, failures, apiMode);
   const routes = listRouteDirs(runDir);

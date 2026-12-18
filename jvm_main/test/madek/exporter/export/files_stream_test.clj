@@ -89,6 +89,43 @@
       (finally
         (.delete (io/file path))))))
 
+(deftest unknown-content-range-total-keeps-known-length
+  (testing "206 with bytes N-M/* must not shrink the known total and accept a short file"
+    (let [path (tmp-path)
+          first-bytes (byte-array (take 10 payload))
+          mid-bytes (byte-array (take 10 (drop 10 payload)))
+          rest-bytes (byte-array (drop 20 payload))
+          calls (atom 0)
+          first (stream-response
+                 200
+                 first-bytes
+                 {"content-length" (str (alength payload))})
+          mid (stream-response
+               206
+               mid-bytes
+               {"content-range" "bytes 10-19/*"
+                "content-length" "10"})
+          final (stream-response
+                 206
+                 rest-bytes
+                 {"content-range" (str "bytes 20-" (dec (alength payload))
+                                       "/" (alength payload))
+                  "content-length" (str (alength rest-bytes))})
+          refetch! (fn [_]
+                     (let [n (swap! calls inc)]
+                       (if (= n 1) mid final)))]
+      (try
+        (reset! state/db {:download {:cancel-requested false
+                                     :download-generation 1}})
+        (is (= (alength payload)
+               (files/save-http-stream! first path nil refetch!)))
+        (is (= (seq payload)
+               (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path)))))
+            "must keep resuming until the original Content-Length is met")
+        (is (>= @calls 2) "partial /* resume should trigger another Range request")
+        (finally
+          (.delete (io/file path)))))))
+
 (deftest socket-timeout-mid-stream-resumes
   (testing "SocketTimeoutException is retryable, not treated as cancel"
     (let [path (tmp-path)

@@ -459,10 +459,9 @@
    :throwable Throwable})
 
 (defn start-download-future [id runs recursive? skip-media-files? prefix-meta-key
-                             http-options]
+                             http-options gen]
   (let [owned (atom nil)
         still-current? (fn [] (identical? @owned @download-future))
-        gen (control/current-generation)
         entity-type (-> @state/db :download :entity :type)
         f (future
             (binding [control/*download-generation* gen]
@@ -535,18 +534,22 @@
          base-url (-> @state/db :connection :url)
          api-mode (api/current-mode)
          runs (api/export-runs base-url target-dir api-mode)
-         http-options (state/connection-http-options)]
+         http-options (state/connection-http-options)
+         ;; Capture once after reset so schema fetches and the download future
+         ;; share ownership; a concurrent restart must not adopt this gen.
+         gen (control/current-generation)]
      (info "download" {:api-mode api-mode
                        :suggested-url (get-in @state/db [:connection :suggested-url])
                        :runs (mapv #(select-keys % [:label :transport :target-dir :entry-point])
                                    runs)})
-     (when download-meta-data-schema?
-       (doseq [run runs]
-         (with-api-timing (:label run)
-           (fn []
-             (download-meta-data-schema-for-run! run http-options)))))
-     (start-download-future id runs recursive? skip-media-files? prefix-meta-key
-                            http-options))
+     (binding [control/*download-generation* gen]
+       (when download-meta-data-schema?
+         (doseq [run runs]
+           (with-api-timing (:label run)
+             (fn []
+               (download-meta-data-schema-for-run! run http-options)))))
+       (start-download-future id runs recursive? skip-media-files? prefix-meta-key
+                              http-options gen)))
    {:status 202}))
 
 (defn cancel-download [_]

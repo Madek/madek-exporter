@@ -343,23 +343,36 @@ function jvmPathname(url) {
 }
 
 function waitForPause(timeoutMs) {
-  return new Promise((resolve, reject) => {
+  let timer = null;
+  let settled = false;
+  const promise = new Promise((resolve, reject) => {
     const deadline = Date.now() + timeoutMs;
     const tick = () => {
+      if (settled) return;
       if (isPauseRequested()) {
+        settled = true;
         const err = new Error('capture paused');
         err.code = 'ARTEFACT_PAUSED';
         reject(err);
         return;
       }
       if (Date.now() >= deadline) {
+        settled = true;
         resolve('timeout');
         return;
       }
-      setTimeout(tick, 150);
+      timer = setTimeout(tick, 150);
     };
     tick();
   });
+  promise.cancel = () => {
+    settled = true;
+    if (timer != null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  return promise;
 }
 
 function waitForJvmResponse(page, { method, pathRe, timeoutMs, ignorePause = false }) {
@@ -370,9 +383,16 @@ function waitForJvmResponse(page, { method, pathRe, timeoutMs, ignorePause = fal
     },
     { timeout: timeoutMs }
   );
-  responseWait.catch(() => {});
   if (ignorePause) return responseWait;
-  return Promise.race([responseWait, waitForPause(timeoutMs)]).then((value) => {
+
+  const pauseWait = waitForPause(timeoutMs);
+  const raced = Promise.race([responseWait, pauseWait]).finally(() => {
+    pauseWait.cancel();
+  });
+  // Prevent unhandledRejection if pause/timeout wins before the caller attaches;
+  // the returned promise still rejects for await / .then callers.
+  raced.catch(() => {});
+  return raced.then((value) => {
     if (value === 'timeout') {
       throwIfPaused();
       throw new Error(`JVM ${method} ${pathRe} timed out after ${timeoutMs}ms`);
@@ -745,11 +765,6 @@ async function runExportWizardUi(
   await urlInput.fill(entityUrl);
   await page.locator('#target-directory').fill(targetDir);
 
-  const step1Wait = waitForJvmResponse(page, {
-    method: 'POST',
-    pathRe: /^\/download\/step1$/,
-    timeoutMs: UI_STEP_MS,
-  });
   const continueStep2 = page.getByRole('button', { name: /Continue to step 2/i });
   const resolveError = page.getByText(/Resolve failed:/i);
   const continueDeadline = Date.now() + UI_STEP_MS;
@@ -764,6 +779,13 @@ async function runExportWizardUi(
   if (!(await continueStep2.isEnabled().catch(() => false))) {
     throw new Error('Continue to step 2 stayed disabled');
   }
+  // Register after URL resolve enables Continue so the full UI_STEP_MS budget
+  // covers the step1 POST, not the wait for the button.
+  const step1Wait = waitForJvmResponse(page, {
+    method: 'POST',
+    pathRe: /^\/download\/step1$/,
+    timeoutMs: UI_STEP_MS,
+  });
   await continueStep2.click();
   await page.getByRole('heading', { name: /Step 2/i }).waitFor({ timeout: UI_STEP_MS });
 
@@ -898,6 +920,16 @@ function performanceEntryList(body) {
  * Merge /debug/performance entries by id so dual exports keep api history
  * even after the JVM ring buffer (1000) rotates during api-v2.
  */
+function loadSavedPerformanceEntries(routeDir) {
+  try {
+    const file = path.join(routeDir, 'performance.json');
+    if (!fs.existsSync(file)) return [];
+    return performanceEntryList(JSON.parse(fs.readFileSync(file, 'utf8')));
+  } catch {
+    return [];
+  }
+}
+
 async function mergePerformanceCapture(client, routeDir, priorEntries = []) {
   const byId = new Map();
   for (const entry of priorEntries) {
@@ -927,12 +959,16 @@ async function snapshotRouteProgress({ client, sente, routeDir, perfEntries = []
     /* ignore */
   }
   if (!client) return perfEntries;
+  const prior =
+    Array.isArray(perfEntries) && perfEntries.length > 0
+      ? perfEntries
+      : loadSavedPerformanceEntries(routeDir);
   try {
-    const merged = await mergePerformanceCapture(client, routeDir, perfEntries);
+    const merged = await mergePerformanceCapture(client, routeDir, prior);
     return merged.entries;
   } catch {
     /* JVM may already be gone */
-    return perfEntries;
+    return prior;
   }
 }
 
@@ -1090,6 +1126,7 @@ async function main() {
       );
 
       let routeFailed = false;
+      let perfEntries = [];
       const failRoute = (msg) => {
         routeFailed = true;
         failed = true;
@@ -1119,7 +1156,7 @@ async function main() {
             timeoutMs,
             client,
           });
-        let perfEntries = wizardPerf || [];
+        perfEntries = wizardPerf || [];
         if (!resolveHttp.ok) failRoute(`resolve-url HTTP ${resolveHttp.status}`);
         if (!step1Res.ok && !routeFailed) failRoute(`step1 HTTP ${step1Res.status}`);
         if (startRes.status !== 202 && !routeFailed) {
@@ -1168,7 +1205,7 @@ async function main() {
         }
       } catch (err) {
         failRoute(err.message || String(err));
-        await snapshotRouteProgress({ client, sente, routeDir });
+        await snapshotRouteProgress({ client, sente, routeDir, perfEntries });
         if (
           exportDefaults.api === 'both' &&
           downloadFinished(sente?.getDb()) &&

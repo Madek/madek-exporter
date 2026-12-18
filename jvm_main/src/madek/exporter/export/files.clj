@@ -213,15 +213,21 @@
     (if (.isFile f) (.length f) 0)))
 
 (defn- stream-copy-lengths
-  "Expected bytes in this response body and the whole-file total."
-  [response written rewrite?]
+  "Expected bytes in this response body and the whole-file total.
+  `known-total` is carried across resume attempts so a 206 with an unknown
+  Content-Range total (e.g. `bytes 10-19/*`) cannot shrink the expected size
+  and silently accept an incomplete file. A full rewrite may replace it."
+  [response written rewrite? known-total]
   (let [cl (header-content-length response)
         range-total (header-content-range-total response)
-        file-total (or range-total
-                       (when (and cl rewrite?) cl)
-                       (when (and cl (not rewrite?) (pos? written))
-                         (+ written cl))
-                       cl)]
+        from-response (or range-total
+                          (when (and cl rewrite?) cl)
+                          (when (and cl (not rewrite?) (pos? written))
+                            (+ written cl))
+                          cl)
+        file-total (if rewrite?
+                     (or from-response known-total)
+                     (or known-total from-response))]
     {:this-copy cl :file-total file-total}))
 
 (defn- backoff-before-resume! [attempt]
@@ -311,7 +317,8 @@
    (loop [response response
           written 0
           attempt 0
-          rewrite? true]
+          rewrite? true
+          known-total nil]
      (try
        (ensure-not-cancelled!)
        (catch Exception e
@@ -323,7 +330,9 @@
                         (pos? written)
                         (content-range-matches-written? response written))
            {:keys [this-copy file-total]} (stream-copy-lengths response written
-                                                               (or rewrite? (not append?)))
+                                                               (or rewrite? (not append?))
+                                                               known-total)
+           known-total' (or file-total known-total)
            start-n (if append? written 0)
            result (try
                     (with-open [^InputStream in (:body response)
@@ -368,7 +377,8 @@
              (recur (:response resumed)
                     (if (:rewrite? resumed) 0 written')
                     (:attempt resumed)
-                    (:rewrite? resumed)))))))))
+                    (:rewrite? resumed)
+                    (if (:rewrite? resumed) nil known-total')))))))))
 
 ;### DL Previews ##############################################################
 
