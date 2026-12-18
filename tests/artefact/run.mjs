@@ -912,6 +912,7 @@ async function checkDataViaUi(page) {
     timeoutMs: 60_000,
     ignorePause: true,
   });
+  compareWait.catch(() => {});
   await button.click();
   return parsePlaywrightResponse(await compareWait);
 }

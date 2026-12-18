@@ -6,7 +6,7 @@
    [madek.exporter.export.files :as files]
    [madek.exporter.state :as state])
   (:import
-   [java.io ByteArrayInputStream]
+   [java.io ByteArrayInputStream IOException OutputStream]
    [java.net SocketTimeoutException]))
 
 (def ^:private payload
@@ -282,3 +282,37 @@
                (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path))))))
         (finally
           (.delete (io/file path)))))))
+
+(deftest destination-errors-are-not-retried
+  (doseq [stage [:open :write :flush :close]]
+    (testing (name stage)
+      (let [path (tmp-path)
+            calls (atom 0)
+            closed? (atom false)
+            error (IOException. (str "destination " (name stage)))
+            response {:status 200
+                      :headers {"content-length" (str (alength payload))}
+                      :body (proxy [ByteArrayInputStream] [payload]
+                              (close [] (reset! closed? true)))}
+            out (proxy [OutputStream] []
+                  (write
+                    ([b] (when (= stage :write) (throw error)))
+                    ([b off len] (when (= stage :write) (throw error))))
+                  (flush [] (when (= stage :flush) (throw error)))
+                  (close [] (when (= stage :close) (throw error))))]
+        (try
+          (reset! state/db {:download {:cancel-requested false
+                                       :download-generation 1}})
+          (with-redefs-fn {(ns-resolve 'madek.exporter.export.files 'open-file-out)
+                           (fn [_ _]
+                             (if (= stage :open) (throw error) out))}
+            #(is (identical? error
+                             (try
+                               (files/save-http-stream!
+                                response path nil (fn [_] (swap! calls inc)))
+                               nil
+                               (catch IOException e e)))))
+          (is (zero? @calls))
+          (is @closed?)
+          (finally
+            (.delete (io/file path))))))))
