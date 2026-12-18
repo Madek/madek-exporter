@@ -491,13 +491,14 @@ async function waitForFrontReady(page) {
     .isVisible()
     .catch(() => false);
   if (!isEnglish) {
-    const indexUrl = page.url();
-    await page.goto(indexUrl);
-    await page.waitForFunction(
-      () => document.querySelector('input.url') != null,
-      null,
-      { timeout: 90_000 }
-    );
+    await page.locator('.language-menu .dropdown-toggle').click();
+    await page.locator('.language-menu .dropdown-menu').getByRole('link', {
+      name: 'EN', exact: true,
+    }).click();
+    await page.getByRole('link', { name: /^Connection$/i }).waitFor({
+      state: 'visible',
+      timeout: 90_000,
+    });
   }
 }
 
