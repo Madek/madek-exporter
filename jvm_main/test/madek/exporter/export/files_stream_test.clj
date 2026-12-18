@@ -64,33 +64,6 @@
         (finally
           (.delete (io/file path)))))))
 
-(deftest destination-io-errors-are-not-retried
-  (doseq [phase [:open :write :flush :close]]
-    (testing (name phase)
-      (let [path (tmp-path)
-            failure (IOException. (str "destination " (name phase)))
-            calls (atom 0)
-            body (stream-response 200 payload {"content-length" (str (alength payload))})
-            out (proxy [OutputStream] []
-                  (write
-                    ([_] (when (= phase :write) (throw failure)))
-                    ([_ _ _] (when (= phase :write) (throw failure))))
-                  (flush [] (when (= phase :flush) (throw failure)))
-                  (close [] (when (= phase :close) (throw failure))))]
-        (try
-          (reset! state/db {:download {:cancel-requested false
-                                       :download-generation 1}})
-          (with-redefs-fn {#'madek.exporter.export.files/open-file-out
-                           (fn [_ _] (if (= phase :open) (throw failure) out))}
-            #(is (identical? failure
-                             (try
-                               (files/save-http-stream! body path nil
-                                                        (fn [_] (swap! calls inc)))
-                               (catch IOException e e)))))
-          (is (zero? @calls))
-          (finally
-            (.delete (io/file path))))))))
-
 (deftest matching-content-range-appends-remainder
   (let [path (tmp-path)
         first-bytes (byte-array (take 10 payload))
@@ -309,3 +282,37 @@
                (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path))))))
         (finally
           (.delete (io/file path)))))))
+
+(deftest destination-errors-are-not-retried
+  (doseq [stage [:open :write :flush :close]]
+    (testing (name stage)
+      (let [path (tmp-path)
+            calls (atom 0)
+            closed? (atom false)
+            error (IOException. (str "destination " (name stage)))
+            response {:status 200
+                      :headers {"content-length" (str (alength payload))}
+                      :body (proxy [ByteArrayInputStream] [payload]
+                              (close [] (reset! closed? true)))}
+            out (proxy [OutputStream] []
+                  (write
+                    ([b] (when (= stage :write) (throw error)))
+                    ([b off len] (when (= stage :write) (throw error))))
+                  (flush [] (when (= stage :flush) (throw error)))
+                  (close [] (when (= stage :close) (throw error))))]
+        (try
+          (reset! state/db {:download {:cancel-requested false
+                                       :download-generation 1}})
+          (with-redefs-fn {(ns-resolve 'madek.exporter.export.files 'open-file-out)
+                           (fn [_ _]
+                             (if (= stage :open) (throw error) out))}
+            #(is (identical? error
+                             (try
+                               (files/save-http-stream!
+                                response path nil (fn [_] (swap! calls inc)))
+                               nil
+                               (catch IOException e e)))))
+          (is (zero? @calls))
+          (is @closed?)
+          (finally
+            (.delete (io/file path))))))))

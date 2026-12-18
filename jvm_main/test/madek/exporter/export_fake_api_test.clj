@@ -48,6 +48,31 @@
 
 (use-fixtures :each clear-state-fixture)
 
+(deftest stale-worker-cannot-complete-a-new-download
+  (doseq [restart? [false true]]
+    (let [ready (promise)
+          proceed (promise)
+          notifications (atom 0)]
+      (reset! state/db {:download {:download-generation 1
+                                   :download-finished false
+                                   :entity {:type :media-entry}}})
+      (with-redefs-fn {#'export/download-media-entry
+                       (fn [& _] (deliver ready true) @proceed)
+                       (ns-resolve 'madek.exporter.server.web 'finish-download-timing!)
+                       (fn []
+                         (when restart?
+                           (swap! state/db assoc-in [:download :download-generation] 2)))
+                       (ns-resolve 'madek.exporter.server.web 'notify-download-ui!)
+                       (fn [] (swap! notifications inc))}
+        (fn []
+          (let [worker (web/start-download-future
+                        "id" [{:label :api :transport :roa}] false true nil {} 1)]
+            (is (= true (deref ready 5000 false)))
+            (deliver proceed true)
+            (is (not= ::timeout (deref worker 5000 ::timeout)))
+            (is (= (not restart?) (get-in @state/db [:download :download-finished])))
+            (is (= (if restart? 0 1) @notifications))))))))
+
 (defn- connect-fake!
   [& {:keys [api-mode] :or {api-mode :api}}]
   (require-fake!)

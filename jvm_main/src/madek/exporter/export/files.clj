@@ -161,7 +161,7 @@
 
 (defn- copy-counting!
   "Copy `in` to `out`. Returns `{:copied n :truncated? bool :error ex}`.
-  Cancel and interrupt are rethrown. IO errors and a short Content-Length
+  Cancel and interrupt are rethrown. Read errors and a short Content-Length
   body keep the bytes already written. Progress is absolute file bytes."
   [^InputStream in ^OutputStream out expected-this-copy file-total on-progress start-n]
   (let [buf (byte-array 8192)
@@ -178,26 +178,29 @@
                         (on-progress n file-total)))))]
     (loop [copied 0]
       (ensure-not-cancelled!)
-      (let [read-result (try
-                          {:bytes (.read in buf)}
-                          (catch Exception e
-                            (if (retryable-stream-error? e)
-                              {:error e}
-                              (throw e))))]
-        (if-let [e (:error read-result)]
-          {:copied copied :truncated? true :error e}
-          (let [r (:bytes read-result)]
-            (if (neg? r)
-              (let [n (+ start-n copied)
-                    short? (and expected-this-copy (< copied expected-this-copy))]
-                (when on-progress
-                  (on-progress n file-total))
-                {:copied copied :truncated? (boolean short?) :error nil})
-              (do
-                (.write out buf 0 r)
-                (let [copied' (+ copied r)]
-                  (report! (+ start-n copied'))
-                  (recur copied')))))))))
+      (let [r (try
+                (.read in buf)
+                (catch Exception e
+                  (if (retryable-stream-error? e)
+                    {:error e}
+                    (throw e))))]
+        (cond
+          (map? r)
+          {:copied nil :truncated? true :error (:error r)}
+
+          (neg? r)
+          (let [n (+ start-n copied)
+                short? (and expected-this-copy (< copied expected-this-copy))]
+            (when on-progress
+              (on-progress n file-total))
+            {:copied copied :truncated? (boolean short?) :error nil})
+
+          :else
+          (do
+            (.write out buf 0 r)
+            (let [copied' (+ copied r)]
+              (report! (+ start-n copied'))
+              (recur copied'))))))))
 
 (defn file-overall-progress
   "Map file byte fraction into MediaEntry overall progress 0.15 to 0.80."

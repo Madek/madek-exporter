@@ -528,12 +528,13 @@
                        (mark-download-cancelled!)
                        (do
                          (finish-download-timing!)
-                         (swap! state/db
-                                (fn [db]
-                                  (if (timing-owned-by? db gen)
-                                    (assoc-in db [:download :download-finished] true)
-                                    db)))
-                         (notify-download-ui!)))))))]
+                         (let [[previous _] (swap-vals! state/db
+                                                        (fn [db]
+                                                          (if (timing-owned-by? db gen)
+                                                            (assoc-in db [:download :download-finished] true)
+                                                            db)))]
+                           (when (timing-owned-by? previous gen)
+                             (notify-download-ui!))))))))]
         (reset! owned f)
         (reset! download-future f)
         f))))

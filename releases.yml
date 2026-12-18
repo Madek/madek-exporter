@@ -12,6 +12,7 @@
     Fixes and Features
     ------------------
 
+    * Export completion is generation-guarded; stop-timer API labels reflect the recorded export timings. Destination-file errors fail immediately instead of triggering network resume retries, and the live artefact compare fallback handles response-wait rejection.
     * Download view: stop timer shows export duration as `mm:ss.hh sec`, with separate `api` and `api-v2` times when those APIs run. Segment timers are scoped to the download generation so a restarted export cannot stop or overwrite a newer run’s timer.
     * Resume truncated Madek media-file and preview downloads: keep the bytes already written and continue with HTTP `Range: bytes=<written>-` on `/api` and `/api-v2`. A `206` appends only when `Content-Range` starts at the saved offset; an incompatible `206` or a plain `200` rewrites the file. The original known file length is kept across resumes and length-less rewrites; when `Content-Length` is absent, `Content-Range` endpoints still define this response’s expected byte count so a short chunked body triggers another resume. Socket timeouts follow the resume/retry path (not cancel). Up to five resume attempts after a short body or stream I/O error; cancellation closes the open response body before aborting.
     * Export restart/ownership: download generation is taken from the reset swap (not a later re-read), and installing the download future is serialized with stop/restart so a late schema fetch cannot replace a newer run’s future.
