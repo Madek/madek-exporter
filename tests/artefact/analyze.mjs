@@ -748,6 +748,7 @@ function analyzeRoute(route, failures, apiMode = 'both') {
   let api2xx = 0;
   let apiV2_2xx = 0;
   let compareOk = false;
+  let compareSkipped = false;
   let failed = [];
   let window = { start: null, end: null };
   const bothMode = apiMode === 'both';
@@ -853,6 +854,7 @@ function analyzeRoute(route, failures, apiMode = 'both') {
     reasons.push(...compare.reasons);
   } else if (!bothMode) {
     compareOk = true;
+    compareSkipped = true;
   }
 
   const pass = reasons.length === 0;
@@ -871,6 +873,7 @@ function analyzeRoute(route, failures, apiMode = 'both') {
     api2xx,
     apiV2_2xx,
     compareOk,
+    compareSkipped,
     compareCounts: compareCounts(compareSnap),
     options: optionsSnap,
     entity,
@@ -949,7 +952,9 @@ function formatSummary({ runDir, rel, how, meta, connect, routes, results, failu
         `    madek    failed=${result.failedRequests}  api=${result.api2xx}  api-v2=${result.apiV2_2xx}`
       );
       const counts = result.compareCounts;
-      if (result.compareOk) {
+      if (result.compareSkipped) {
+        emit(lines, '    compare  skipped (single-API export)');
+      } else if (result.compareOk) {
         const compareBits = ['ok'];
         if (counts) {
           if (counts.api != null) compareBits.push(`api-files=${counts.api}`);

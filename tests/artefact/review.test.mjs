@@ -32,7 +32,7 @@ test('finished target comparison resolves symlinks and rejects missing paths', (
   const actual = path.join(dir, 'actual');
   const link = path.join(dir, 'link');
   fs.mkdirSync(actual);
-  fs.symlinkSync(actual, link, 'dir');
+  fs.symlinkSync(actual, link, process.platform === 'win32' ? 'junction' : 'dir');
   const db = { download: { 'download-finished': true, 'target-directory': actual } };
   assert.equal(downloadFinishedForTarget(db, link), true);
   assert.equal(downloadFinishedForTarget(db, dir), false);

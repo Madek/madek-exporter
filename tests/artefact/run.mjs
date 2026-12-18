@@ -834,74 +834,91 @@ async function runExportWizardUi(
   });
   await pauseOnConfigView(page, { routeDir, recursive, mediaFiles, prefix });
 
-  // Sample performance before Start: web/download fetches schemas synchronously
-  // before returning 202 and can rotate the 1,000-entry buffer during that wait.
   let perfEntries = [];
-  let lastPerfAt = 0;
-  let stopStartSampling = false;
-  const startSampleLoop = (async () => {
-    while (!stopStartSampling && client) {
-      try {
-        const merged = await mergePerformanceCapture(client, routeDir, perfEntries, {
-          timeoutMs: 2_000,
-        });
-        perfEntries = merged.entries;
-        lastPerfAt = Date.now();
-      } catch {
-        /* keep prior entries */
-      }
-      await new Promise((resolve) => setTimeout(resolve, 400));
-    }
-  })();
-
-  // Schema fetch runs inside POST /download before 202; use the full export
-  // timeout, not a fixed 30s budget.
-  const downloadWait = waitForJvmResponse(page, {
-    method: 'POST',
-    pathRe: /^\/download$/,
-    timeoutMs,
-  });
-  let startRes;
+  let perfBody = null;
   try {
-    await page.getByRole('button', { name: /Start Download\/Export!/i }).click();
-    startRes = await parsePlaywrightResponse(await downloadWait);
-  } finally {
-    stopStartSampling = true;
-    await startSampleLoop.catch(() => {});
-  }
-
-  const finishedHeading = page.getByRole('heading', {
-    name: /Download \/ Export Finished/i,
-  });
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (client && Date.now() - lastPerfAt >= 2_000) {
-      try {
-        const remaining = Math.max(1, deadline - Date.now());
-        const merged = await mergePerformanceCapture(client, routeDir, perfEntries, {
-          timeoutMs: Math.min(2_000, remaining),
-        });
-        perfEntries = merged.entries;
-        lastPerfAt = Date.now();
-      } catch {
-        /* keep prior entries; final snapshot retries */
-      }
-    }
-    if (await finishedHeading.isVisible().catch(() => false)) {
-      if (client) {
+    // Sample performance before Start: web/download fetches schemas synchronously
+    // before returning 202 and can rotate the 1,000-entry buffer during that wait.
+    let lastPerfAt = 0;
+    let stopStartSampling = false;
+    const startSampleLoop = (async () => {
+      while (!stopStartSampling && client) {
         try {
-          const merged = await mergePerformanceCapture(client, routeDir, perfEntries);
+          const merged = await mergePerformanceCapture(client, routeDir, perfEntries, {
+            timeoutMs: 2_000,
+            write: false,
+          });
           perfEntries = merged.entries;
+          perfBody = merged.body;
+          lastPerfAt = Date.now();
         } catch {
-          /* final merge below may still succeed */
+          /* keep prior entries */
+        }
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+    })();
+
+    // Schema fetch runs inside POST /download before 202; use the full export
+    // timeout, not a fixed 30s budget.
+    const downloadWait = waitForJvmResponse(page, {
+      method: 'POST',
+      pathRe: /^\/download$/,
+      timeoutMs,
+    });
+    let startRes;
+    try {
+      await page.getByRole('button', { name: /Start Download\/Export!/i }).click();
+      startRes = await parsePlaywrightResponse(await downloadWait);
+    } finally {
+      stopStartSampling = true;
+      await startSampleLoop.catch(() => {});
+    }
+
+    const finishedHeading = page.getByRole('heading', {
+      name: /Download \/ Export Finished/i,
+    });
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (client && Date.now() - lastPerfAt >= 2_000) {
+        try {
+          const remaining = Math.max(1, deadline - Date.now());
+          const merged = await mergePerformanceCapture(client, routeDir, perfEntries, {
+            timeoutMs: Math.min(2_000, remaining),
+            write: false,
+          });
+          perfEntries = merged.entries;
+          perfBody = merged.body;
+          lastPerfAt = Date.now();
+        } catch {
+          /* keep prior entries; final snapshot retries */
         }
       }
-      return { resolveHttp, step1Res, startRes, perfEntries };
+      if (await finishedHeading.isVisible().catch(() => false)) {
+        if (client) {
+          try {
+            const merged = await mergePerformanceCapture(client, routeDir, perfEntries);
+            perfEntries = merged.entries;
+            perfBody = merged.body;
+          } catch {
+            /* final merge below may still succeed */
+          }
+        }
+        return { resolveHttp, step1Res, startRes, perfEntries };
+      }
+      throwIfPaused();
+      await new Promise((resolve) => setTimeout(resolve, 200));
     }
-    throwIfPaused();
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    throw new Error(`Download / Export Finished not visible after ${timeoutMs}ms`);
+  } finally {
+    // Persist once; sampling does not rewrite the accumulated history per poll.
+    if (perfBody && perfEntries.length > 0) {
+      writeJson(
+        path.join(routeDir, 'performance.json'),
+        { ...perfBody, entries: perfEntries },
+        fs
+      );
+    }
   }
-  throw new Error(`Download / Export Finished not visible after ${timeoutMs}ms`);
 }
 
 async function checkDataViaUi(page) {
@@ -988,8 +1005,10 @@ async function mergePerformanceCapture(client, routeDir, priorEntries = [], opts
     perfBody && typeof perfBody === 'object' && !Array.isArray(perfBody)
       ? { ...perfBody, entries }
       : { entries };
-  writeJson(path.join(routeDir, 'performance.json'), merged, fs);
-  return { ok: perfRes.ok, status: perfRes.status, entries };
+  if (opts.write !== false) {
+    writeJson(path.join(routeDir, 'performance.json'), merged, fs);
+  }
+  return { ok: perfRes.ok, status: perfRes.status, entries, body: merged };
 }
 
 async function snapshotRouteProgress({ client, sente, routeDir, perfEntries = [] }) {
@@ -1269,6 +1288,8 @@ async function main() {
         if (isPauseRequested()) break;
       }
       if (isPauseRequested()) break;
+      // Keep the failed export in the app for inspection; later routes would reset it.
+      if (routeFailed) break;
     }
   } catch (err) {
     failed = true;

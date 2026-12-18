@@ -353,12 +353,16 @@
                                                                known-total)
            known-total' (or file-total known-total)
            start-n (if append? written 0)
-           result (with-open [^InputStream in (:body response)
-                              out (open-file-out path append?)]
-                    (let [copied (copy-counting! in out this-copy file-total
-                                                 on-progress start-n)]
-                      (.flush out)
-                      copied))
+           ;; Input close errors (e.g. after a read timeout/reset) must not
+           ;; discard the retryable result; destination errors still propagate.
+           result (try
+                    (with-open [out (open-file-out path append?)]
+                      (let [copied (copy-counting! (:body response) out this-copy
+                                                   file-total on-progress start-n)]
+                        (.flush out)
+                        copied))
+                    (finally
+                      (close-stream-body! response)))
            written' (file-byte-count path)
            truncated? (or (:truncated? result)
                           (and file-total (< written' file-total)))]

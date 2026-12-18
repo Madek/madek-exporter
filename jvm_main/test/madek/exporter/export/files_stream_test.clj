@@ -316,3 +316,41 @@
           (is @closed?)
           (finally
             (.delete (io/file path))))))))
+
+(deftest input-close-error-after-read-failure-still-resumes
+  (testing "a body whose read and close both throw keeps saved bytes and resumes"
+    (let [path (tmp-path)
+          first-bytes (byte-array (take 10 payload))
+          rest-bytes (byte-array (drop 10 payload))
+          pos (atom 0)
+          first {:status 200
+                 :headers {"content-length" (str (alength payload))}
+                 :body (proxy [java.io.InputStream] []
+                         (read
+                           ([] -1)
+                           ([^bytes buf] (.read this buf 0 (alength buf)))
+                           ([^bytes buf off len]
+                            (if (>= @pos (alength first-bytes))
+                              (throw (SocketTimeoutException. "read timed out"))
+                              (let [n (min len (- (alength first-bytes) @pos))]
+                                (System/arraycopy first-bytes @pos buf off n)
+                                (swap! pos + n)
+                                n))))
+                         (close []
+                           (throw (IOException. "connection reset on close"))))}
+          resume (stream-response
+                  206
+                  rest-bytes
+                  {"content-range" (str "bytes 10-" (dec (alength payload))
+                                        "/" (alength payload))
+                   "content-length" (str (alength rest-bytes))})
+          refetch! (fn [_] resume)]
+      (try
+        (reset! state/db {:download {:cancel-requested false
+                                     :download-generation 1}})
+        (is (= (alength payload)
+               (files/save-http-stream! first path nil refetch!)))
+        (is (= (seq payload)
+               (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path))))))
+        (finally
+          (.delete (io/file path)))))))
