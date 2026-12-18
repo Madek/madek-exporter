@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadRepoEnv } from './load-env.mjs';
 import { downloadFinishedForTarget } from './sente.mjs';
+import { DEFAULT_JVM_REQUEST_TIMEOUT_MS, makeJvmClient } from './jvm.mjs';
 
 test('dotenv preserves empty values and loads absent values', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artefact-env-'));
@@ -72,7 +73,31 @@ test('body errors only correlate streams compatible with known file and API', (t
   assert.doesNotMatch(analyze([unrelated, wrongApi]), /GET ERR\s+https:/);
   assert.doesNotMatch(analyze([stream('api', 'not-failed', 100)]), /GET ERR\s+https:/);
   assert.match(analyze([unrelated, stream('api', 'failed', 100)]), /GET ERR\s+https:\/\/example\.invalid\/api\/media-files\/failed\/data-stream/);
+  state.download.items = {
+    'api:entry': { state: 'failed', 'media-files': { failed: {} } },
+    'api-v2:entry': { state: 'passed', 'media-files': { failed: {} } },
+  };
+  write('state.json', state);
+  assert.doesNotMatch(analyze([unrelated, wrongApi]), /GET ERR\s+https:/);
   state.download.items = {};
   write('state.json', state);
   assert.match(analyze([unrelated]), /GET ERR\s+https:\/\/example\.invalid\/api\/media-files\/unrelated\/data-stream/);
+});
+
+test('JVM requests are bounded by a default timeout and forward cancellation', async (t) => {
+  const http = await import('node:http');
+  const sockets = new Set();
+  const server = http.createServer(() => {});
+  server.on('connection', (socket) => sockets.add(socket));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  });
+  const client = makeJvmClient(String(server.address().port), 'secret');
+  await assert.rejects(client.request('/hang', { timeoutMs: 50 }));
+  const ac = new AbortController();
+  setTimeout(() => ac.abort(), 50);
+  await assert.rejects(client.request('/hang', { signal: ac.signal }));
+  assert.ok(DEFAULT_JVM_REQUEST_TIMEOUT_MS > 0 && Number.isFinite(DEFAULT_JVM_REQUEST_TIMEOUT_MS));
 });

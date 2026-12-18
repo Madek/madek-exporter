@@ -9,6 +9,10 @@ export function jvmBasicAuthHeader(password) {
   return `Basic ${Buffer.from(raw, 'utf8').toString('base64')}`;
 }
 
+// Every JVM request is bounded; callers pass a smaller timeoutMs (their
+// remaining deadline) and/or a signal to cancel sooner.
+export const DEFAULT_JVM_REQUEST_TIMEOUT_MS = 30_000;
+
 export function jvmBaseUrl(port) {
   return `http://127.0.0.1:${port}`;
 }
@@ -26,8 +30,15 @@ export function makeJvmClient(port, password) {
    * @param {RequestInit & { json?: unknown, timeoutMs?: number }} [opts]
    */
   async function request(pathname, opts = {}) {
-    const { signal: outerSignal, timeoutMs, headers: extraHeaders, json, body: rawBody, method, ...rest } =
-      opts;
+    const {
+      signal: outerSignal,
+      timeoutMs = DEFAULT_JVM_REQUEST_TIMEOUT_MS,
+      headers: extraHeaders,
+      json,
+      body: rawBody,
+      method,
+      ...rest
+    } = opts;
     const headers = {
       Authorization: auth,
       Accept: 'application/json',
@@ -44,10 +55,9 @@ export function makeJvmClient(port, password) {
       if (outerSignal.aborted) ac.abort();
       else outerSignal.addEventListener('abort', onOuterAbort, { once: true });
     }
-    let timer = null;
-    if (timeoutMs != null && Number.isFinite(timeoutMs) && timeoutMs > 0) {
-      timer = setTimeout(() => ac.abort(), timeoutMs);
-    }
+    const limit =
+      Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_JVM_REQUEST_TIMEOUT_MS;
+    const timer = setTimeout(() => ac.abort(), limit);
     try {
       const res = await fetch(`${base}${pathname}`, {
         ...rest,
@@ -72,7 +82,7 @@ export function makeJvmClient(port, password) {
         text,
       };
     } finally {
-      if (timer != null) clearTimeout(timer);
+      clearTimeout(timer);
       if (outerSignal) outerSignal.removeEventListener('abort', onOuterAbort);
     }
   }

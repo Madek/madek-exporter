@@ -26,7 +26,6 @@ import {
 import {
   connectSente,
   downloadSnapshot,
-  downloadFinished,
   downloadFinishedForTarget,
   downloadFailedReason,
 } from './sente.mjs';
@@ -924,7 +923,10 @@ async function captureCompare({ page, client, routeDir }) {
     writeJson(path.join(routeDir, 'compare.json'), httpResult(compareRes), fs);
     return compareRes;
   } catch (err) {
-    const compareRes = await client.request('/download/compare', { method: 'POST' });
+    const compareRes = await client.request('/download/compare', {
+      method: 'POST',
+      timeoutMs: 60_000,
+    });
     writeJson(path.join(routeDir, 'compare.json'), httpResult(compareRes), fs);
     if (!compareRes.ok) {
       throw err;
@@ -1249,7 +1251,7 @@ async function main() {
         await snapshotRouteProgress({ client, sente, routeDir, perfEntries });
         if (
           exportDefaults.api === 'both' &&
-          downloadFinished(sente?.getDb()) &&
+          downloadFinishedForTarget(sente?.getDb(), downloadDir) &&
           !fs.existsSync(path.join(routeDir, 'compare.json'))
         ) {
           try {

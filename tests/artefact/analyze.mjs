@@ -505,26 +505,39 @@ function parseExpectedReceived(text) {
   return { expected, received };
 }
 
-function unfinishedMediaFileIds(stateSnap) {
+/**
+ * Unfinished (not passed/done) export items, each with the API family taken
+ * from its `api:`/`api-v2:` key and the media-file IDs it still owns. File IDs
+ * and API labels stay paired per item so a passed item for the same file in
+ * the other API never makes its successful stream look failed.
+ */
+function unfinishedMediaItems(stateSnap) {
   if (stateSnap == null) return [];
   const items = pick(downloadState(stateSnap), KEY_ALIASES.items);
   if (!items || typeof items !== 'object') return [];
-  const ids = [];
-  const list = Array.isArray(items) ? items : Object.values(items);
-  for (const item of list) {
+  const entries = Array.isArray(items)
+    ? items.map((item) => [null, item])
+    : Object.entries(items);
+  const out = [];
+  for (const [key, item] of entries) {
     if (!item || typeof item !== 'object') continue;
     const state = String(pick(item, ['state', ':state']) || '').toLowerCase();
     if (state === 'passed' || state === 'done') continue;
+    const m = key == null ? null : String(key).match(/^(api-v2|api)(?=:)/);
+    const api = m ? (m[1] === 'api-v2' ? 'v2' : 'v1') : null;
     const files = pick(item, ['media-files', ':media-files', 'media_files']);
-    if (!files || typeof files !== 'object') continue;
-    const keys = Array.isArray(files)
-      ? files.map((file) => (file && typeof file === 'object' ? pick(file, ['id', ':id']) : file))
-      : Object.keys(files);
-    for (const id of keys) {
-      if (id) ids.push(String(id));
+    const ids = [];
+    if (files && typeof files === 'object') {
+      const keys = Array.isArray(files)
+        ? files.map((file) => (file && typeof file === 'object' ? pick(file, ['id', ':id']) : file))
+        : Object.keys(files);
+      for (const id of keys) {
+        if (id) ids.push(String(id));
+      }
     }
+    out.push({ api, ids });
   }
-  return ids;
+  return out;
 }
 
 function failedRequestFromEntry(entry, error) {
@@ -555,18 +568,6 @@ function isTransferBodyError(errorText) {
   );
 }
 
-function unfinishedApiLabels(stateSnap) {
-  if (stateSnap == null) return [];
-  const items = pick(downloadState(stateSnap), KEY_ALIASES.items);
-  if (!items || typeof items !== 'object' || Array.isArray(items)) return [];
-  const labels = new Set();
-  for (const key of Object.keys(items)) {
-    const m = String(key).match(/^(api-v2|api)(?=:)/);
-    if (m) labels.add(m[1] === 'api-v2' ? 'v2' : 'v1');
-  }
-  return [...labels];
-}
-
 function failedDownloadBodyEntries(entries, stateSnap) {
   const errorText = downloadErrorText(stateSnap);
   if (!errorText) return [];
@@ -576,8 +577,9 @@ function failedDownloadBodyEntries(entries, stateSnap) {
     return [];
   }
   const sizes = parseExpectedReceived(errorText);
-  const fileIds = unfinishedMediaFileIds(stateSnap);
-  const apiLabels = unfinishedApiLabels(stateSnap);
+  const unfinished = unfinishedMediaItems(stateSnap);
+  const withIds = unfinished.filter((item) => item.ids.length);
+  const scope = withIds.length ? withIds : unfinished;
   const streams = [];
   if (Array.isArray(entries)) {
     for (const entry of entries) {
@@ -589,16 +591,22 @@ function failedDownloadBodyEntries(entries, stateSnap) {
   }
 
   const compatible = streams.filter((entry) => {
+    if (!scope.length) return true;
     const url = String(pick(entry, KEY_ALIASES.url) || '');
-    return (!fileIds.length || fileIds.some((id) => pathOfUrl(url).split('/').includes(id))) &&
-      (!apiLabels.length || apiLabels.includes(apiFamily(url)));
+    const family = apiFamily(url);
+    const segments = pathOfUrl(url).split('/');
+    return scope.some(
+      (item) =>
+        (!item.api || item.api === family) &&
+        (!item.ids.length || item.ids.some((id) => segments.includes(id)))
+    );
   });
   const sizeMatches = sizes
     ? compatible.filter((entry) => headerContentLength(pick(entry, KEY_ALIASES.headers)) === sizes.expected)
     : [];
   const matched = sizeMatches.length === 1
     ? sizeMatches
-    : fileIds.length && compatible.length === 1 ? compatible : [];
+    : withIds.length && compatible.length === 1 ? compatible : [];
 
   if (matched.length === 1) {
     return matched.map((entry) => failedRequestFromEntry(entry, errorText));
