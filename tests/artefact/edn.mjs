@@ -68,7 +68,7 @@ class Reader {
   }
 
   isIdentChar(ch) {
-    return ch != null && /[A-Za-z0-9*+!_\-?$%&=<>./]/.test(ch);
+    return ch != null && /[A-Za-z0-9:*+!_\-?$%&=<>./]/.test(ch);
   }
 
   readString() {
