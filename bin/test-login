@@ -73,6 +73,7 @@ $LEIN test :only madek.exporter.connection-test
 $LEIN test :only madek.exporter.resolve-entity-url-test
 $LEIN test :only madek.exporter.resolve-entity-url-fake-test
 $LEIN test :only madek.exporter.export-fake-api-test
+$LEIN test :only madek.exporter.export.files-stream-test
 stop_fake
 
 start_fake "$V1_ONLY_PORT" FAKE_MADEK_API_V2_DISABLED=1

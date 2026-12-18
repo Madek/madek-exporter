@@ -23,39 +23,58 @@ export function makeJvmClient(port, password) {
 
   /**
    * @param {string} pathname
-   * @param {RequestInit & { json?: unknown }} [opts]
+   * @param {RequestInit & { json?: unknown, timeoutMs?: number }} [opts]
    */
   async function request(pathname, opts = {}) {
+    const { signal: outerSignal, timeoutMs, headers: extraHeaders, json, body: rawBody, method, ...rest } =
+      opts;
     const headers = {
       Authorization: auth,
       Accept: 'application/json',
-      ...(opts.headers || {}),
+      ...(extraHeaders || {}),
     };
-    let body = opts.body;
-    if (opts.json !== undefined) {
+    let body = rawBody;
+    if (json !== undefined) {
       headers['Content-Type'] = 'application/json';
-      body = JSON.stringify(opts.json);
+      body = JSON.stringify(json);
     }
-    const res = await fetch(`${base}${pathname}`, {
-      method: opts.method || 'GET',
-      headers,
-      body,
-    });
-    const text = await res.text();
-    let parsed = null;
-    if (text) {
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        parsed = text;
+    const ac = new AbortController();
+    const onOuterAbort = () => ac.abort();
+    if (outerSignal) {
+      if (outerSignal.aborted) ac.abort();
+      else outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+    }
+    let timer = null;
+    if (timeoutMs != null && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timer = setTimeout(() => ac.abort(), timeoutMs);
+    }
+    try {
+      const res = await fetch(`${base}${pathname}`, {
+        ...rest,
+        method: method || 'GET',
+        headers,
+        body,
+        signal: ac.signal,
+      });
+      const text = await res.text();
+      let parsed = null;
+      if (text) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = text;
+        }
       }
+      return {
+        status: res.status,
+        ok: res.status >= 200 && res.status < 300,
+        body: parsed,
+        text,
+      };
+    } finally {
+      if (timer != null) clearTimeout(timer);
+      if (outerSignal) outerSignal.removeEventListener('abort', onOuterAbort);
     }
-    return {
-      status: res.status,
-      ok: res.status >= 200 && res.status < 300,
-      body: parsed,
-      text,
-    };
   }
 
   return { request, auth, base };
@@ -93,8 +112,12 @@ export async function waitForJvmHttp(client, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   let lastErr = null;
   while (Date.now() < deadline) {
+    const remaining = Math.max(1, deadline - Date.now());
     try {
-      const res = await client.request('/debug/performance', { method: 'GET' });
+      const res = await client.request('/debug/performance', {
+        method: 'GET',
+        timeoutMs: Math.min(remaining, 5_000),
+      });
       if (res.status === 401) {
         throw new Error('JVM Basic Auth rejected (check MADEK_JVM_PASSWORD / MADEK_E2E)');
       }

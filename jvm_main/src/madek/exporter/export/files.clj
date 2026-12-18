@@ -329,8 +329,10 @@
                         (= 206 status)
                         (pos? written)
                         (content-range-matches-written? response written))
+           ;; Pass the real `rewrite?` flag (not `not append?`): a zero-offset
+           ;; 206 with an unknown total must keep `known-total`, not replace it.
            {:keys [this-copy file-total]} (stream-copy-lengths response written
-                                                               (or rewrite? (not append?))
+                                                               rewrite?
                                                                known-total)
            known-total' (or file-total known-total)
            start-n (if append? written 0)

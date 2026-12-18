@@ -389,16 +389,17 @@ function waitForJvmResponse(page, { method, pathRe, timeoutMs, ignorePause = fal
   const raced = Promise.race([responseWait, pauseWait]).finally(() => {
     pauseWait.cancel();
   });
-  // Prevent unhandledRejection if pause/timeout wins before the caller attaches;
-  // the returned promise still rejects for await / .then callers.
-  raced.catch(() => {});
-  return raced.then((value) => {
+  const result = raced.then((value) => {
     if (value === 'timeout') {
       throwIfPaused();
       throw new Error(`JVM ${method} ${pathRe} timed out after ${timeoutMs}ms`);
     }
     return value;
   });
+  // Attach to the returned promise (not only `raced`) so a pause/timeout while
+  // the caller awaits a UI action does not become an unhandledRejection.
+  result.catch(() => {});
+  return result;
 }
 
 function waitForResolveUrl(page) {
@@ -830,24 +831,51 @@ async function runExportWizardUi(
   });
   await pauseOnConfigView(page, { routeDir, recursive, mediaFiles, prefix });
 
+  // Sample performance before Start: web/download fetches schemas synchronously
+  // before returning 202 and can rotate the 1,000-entry buffer during that wait.
+  let perfEntries = [];
+  let lastPerfAt = 0;
+  let stopStartSampling = false;
+  const startSampleLoop = (async () => {
+    while (!stopStartSampling && client) {
+      try {
+        const merged = await mergePerformanceCapture(client, routeDir, perfEntries, {
+          timeoutMs: 2_000,
+        });
+        perfEntries = merged.entries;
+        lastPerfAt = Date.now();
+      } catch {
+        /* keep prior entries */
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+  })();
+
   const downloadWait = waitForJvmResponse(page, {
     method: 'POST',
     pathRe: /^\/download$/,
     timeoutMs: 30_000,
   });
   await page.getByRole('button', { name: /Start Download\/Export!/i }).click();
-  const startRes = await parsePlaywrightResponse(await downloadWait);
+  let startRes;
+  try {
+    startRes = await parsePlaywrightResponse(await downloadWait);
+  } finally {
+    stopStartSampling = true;
+    await startSampleLoop.catch(() => {});
+  }
 
   const finishedHeading = page.getByRole('heading', {
     name: /Download \/ Export Finished/i,
   });
   const deadline = Date.now() + timeoutMs;
-  let perfEntries = [];
-  let lastPerfAt = 0;
   while (Date.now() < deadline) {
     if (client && Date.now() - lastPerfAt >= 2_000) {
       try {
-        const merged = await mergePerformanceCapture(client, routeDir, perfEntries);
+        const remaining = Math.max(1, deadline - Date.now());
+        const merged = await mergePerformanceCapture(client, routeDir, perfEntries, {
+          timeoutMs: Math.min(2_000, remaining),
+        });
         perfEntries = merged.entries;
         lastPerfAt = Date.now();
       } catch {
@@ -930,12 +958,16 @@ function loadSavedPerformanceEntries(routeDir) {
   }
 }
 
-async function mergePerformanceCapture(client, routeDir, priorEntries = []) {
+async function mergePerformanceCapture(client, routeDir, priorEntries = [], opts = {}) {
   const byId = new Map();
   for (const entry of priorEntries) {
     if (entry && entry.id != null) byId.set(entry.id, entry);
   }
-  const perfRes = await client.request('/debug/performance', { method: 'GET' });
+  const perfRes = await client.request('/debug/performance', {
+    method: 'GET',
+    timeoutMs: opts.timeoutMs,
+    signal: opts.signal,
+  });
   const perfBody =
     perfRes.body && typeof perfRes.body === 'object'
       ? perfRes.body

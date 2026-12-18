@@ -12,7 +12,8 @@
    [madek.exporter.state :as state]
    [madek.exporter.utils :as utils :refer [presence]])
   (:import
-   [java.net URI]))
+   [java.io IOException InterruptedIOException]
+   [java.net SocketTimeoutException URI]))
 
 (def ^:private uuid-re
   #"[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
@@ -407,13 +408,26 @@
   [url entity-type]
   (extract-entity-uuid-from-html (fetch-html url) entity-type))
 
+(defn- interrupt-io?
+  "True for thread interrupts. Socket timeouts are recoverable I/O."
+  [e]
+  (cond
+    (nil? e) false
+    (instance? InterruptedException e) true
+    (instance? SocketTimeoutException e) false
+    (instance? InterruptedIOException e) true
+    :else (recur (.getCause e))))
+
 (defn- try-resolve-step
   "Run `f`; on Cloudflare return {:cloudflare status}, else {:uuid s} or nil.
-  A failed HTML fetch falls through so the API step can still resolve."
+  Recoverable I/O failures (including socket timeouts) fall through to the next
+  candidate. Real interrupts are rethrown."
   [f]
   (try
     (when-let [uuid (f)]
       {:uuid uuid})
+    (catch InterruptedException e
+      (throw e))
     (catch clojure.lang.ExceptionInfo e
       (let [data (ex-data e)]
         (cond
@@ -424,7 +438,11 @@
           nil
 
           :else
-          (throw e))))))
+          (throw e))))
+    (catch IOException e
+      (if (interrupt-io? e)
+        (throw e)
+        nil))))
 
 (defn resolve-url
   "Resolve a Madek set/entry URL to its permanent UUID form.
