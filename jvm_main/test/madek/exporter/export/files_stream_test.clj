@@ -6,7 +6,7 @@
    [madek.exporter.export.files :as files]
    [madek.exporter.state :as state])
   (:import
-   [java.io ByteArrayInputStream]
+   [java.io ByteArrayInputStream IOException OutputStream]
    [java.net SocketTimeoutException]))
 
 (def ^:private payload
@@ -63,6 +63,33 @@
             "incompatible 206 should trigger a full rewrite refetch")
         (finally
           (.delete (io/file path)))))))
+
+(deftest destination-io-errors-are-not-retried
+  (doseq [phase [:open :write :flush :close]]
+    (testing (name phase)
+      (let [path (tmp-path)
+            failure (IOException. (str "destination " (name phase)))
+            calls (atom 0)
+            body (stream-response 200 payload {"content-length" (str (alength payload))})
+            out (proxy [OutputStream] []
+                  (write
+                    ([_] (when (= phase :write) (throw failure)))
+                    ([_ _ _] (when (= phase :write) (throw failure))))
+                  (flush [] (when (= phase :flush) (throw failure)))
+                  (close [] (when (= phase :close) (throw failure))))]
+        (try
+          (reset! state/db {:download {:cancel-requested false
+                                       :download-generation 1}})
+          (with-redefs-fn {#'madek.exporter.export.files/open-file-out
+                           (fn [_ _] (if (= phase :open) (throw failure) out))}
+            #(is (identical? failure
+                             (try
+                               (files/save-http-stream! body path nil
+                                                        (fn [_] (swap! calls inc)))
+                               (catch IOException e e)))))
+          (is (zero? @calls))
+          (finally
+            (.delete (io/file path))))))))
 
 (deftest matching-content-range-appends-remainder
   (let [path (tmp-path)

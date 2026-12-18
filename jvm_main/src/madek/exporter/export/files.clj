@@ -176,27 +176,28 @@
                                 (>= n file-total))
                         (reset! last-report {:t now :pct file-pct})
                         (on-progress n file-total)))))]
-    (try
-      (loop [copied 0]
-        (ensure-not-cancelled!)
-        (let [r (.read in buf)]
-          (if (neg? r)
-            (let [n (+ start-n copied)
-                  short? (and expected-this-copy (< copied expected-this-copy))]
-              (when on-progress
-                (on-progress n file-total))
-              {:copied copied :truncated? (boolean short?) :error nil})
-            (do
-              (.write out buf 0 r)
-              (let [copied' (+ copied r)]
-                (report! (+ start-n copied'))
-                (recur copied'))))))
-      (catch Exception e
-        (try (.flush out) (catch Exception _))
-        (if (or (cancelled-error? e) (interrupt-error? e)
-                (not (retryable-stream-error? e)))
-          (throw e)
-          {:copied nil :truncated? true :error e})))))
+    (loop [copied 0]
+      (ensure-not-cancelled!)
+      (let [read-result (try
+                          {:bytes (.read in buf)}
+                          (catch Exception e
+                            (if (retryable-stream-error? e)
+                              {:error e}
+                              (throw e))))]
+        (if-let [e (:error read-result)]
+          {:copied copied :truncated? true :error e}
+          (let [r (:bytes read-result)]
+            (if (neg? r)
+              (let [n (+ start-n copied)
+                    short? (and expected-this-copy (< copied expected-this-copy))]
+                (when on-progress
+                  (on-progress n file-total))
+                {:copied copied :truncated? (boolean short?) :error nil})
+              (do
+                (.write out buf 0 r)
+                (let [copied' (+ copied r)]
+                  (report! (+ start-n copied'))
+                  (recur copied')))))))))
 
 (defn file-overall-progress
   "Map file byte fraction into MediaEntry overall progress 0.15 to 0.80."
@@ -349,19 +350,12 @@
                                                                known-total)
            known-total' (or file-total known-total)
            start-n (if append? written 0)
-           result (try
-                    (with-open [^InputStream in (:body response)
-                                out (open-file-out path append?)]
-                      (let [copied (copy-counting! in out this-copy file-total
-                                                   on-progress start-n)]
-                        (try (.flush out) (catch Exception _))
-                        copied))
-                    (catch Exception e
-                      (close-stream-body! response)
-                      (if (or (cancelled-error? e) (interrupt-error? e)
-                              (not (retryable-stream-error? e)))
-                        (throw e)
-                        {:copied nil :truncated? true :error e})))
+           result (with-open [^InputStream in (:body response)
+                              out (open-file-out path append?)]
+                    (let [copied (copy-counting! in out this-copy file-total
+                                                 on-progress start-n)]
+                      (.flush out)
+                      copied))
            written' (file-byte-count path)
            truncated? (or (:truncated? result)
                           (and file-total (< written' file-total)))]

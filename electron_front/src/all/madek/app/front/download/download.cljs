@@ -335,11 +335,8 @@
           extra (if (and running? segment) (max 0 (- now segment)) 0)]
       (+ ms extra))))
 
-(defn- timer-api-labels []
-  (case (keyword (or (-> @state/jvm-main-db :connection :api-mode) :api))
-    :both [:api :api-v2]
-    :api-v2 [:api-v2]
-    [:api]))
+(defn- timer-api-labels [timings]
+  (filter #(some? (timing-for timings %)) [:api :api-v2]))
 
 (defn- stop-timer-line
   ([label time-text]
@@ -394,7 +391,7 @@
               (if (some? total)
                 (format-stop-time total)
                 "—")]
-             (for [label (timer-api-labels)]
+             (for [label (timer-api-labels timings)]
                (stop-timer-row label (timing-for timings label) finished? now))])))})))
 
 (defn clear-export-steps []

@@ -67,6 +67,7 @@ start_fake "$PORT"
 run_node --test tests/fake-madek-api/login-auth.test.mjs
 run_node --test tests/fake-madek-api/export.test.mjs
 run_node --test tests/fake-madek-api/resolve-url.test.mjs
+run_node --test tests/artefact/edn.test.mjs
 $LEIN test :only madek.app.front.download.progress-test
 $LEIN test :only madek.exporter.http-auth-test
 $LEIN test :only madek.exporter.connection-test

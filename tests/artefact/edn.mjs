@@ -226,9 +226,11 @@ class Reader {
         this.i += 1;
         return obj;
       }
+      const start = this.i;
       const key = this.readValue();
+      const token = this.src.slice(start, this.i);
       const val = this.readValue();
-      obj[namespacedMapKey(key, defaultNs)] = val;
+      obj[namespacedMapKey(key, defaultNs, token)] = val;
     }
   }
 
@@ -268,12 +270,12 @@ function mapKey(key) {
 }
 
 /** Apply EDN #:ns{...} rules: unqualified keyword keys become ns/name. */
-function namespacedMapKey(key, defaultNs) {
+function namespacedMapKey(key, defaultNs, token) {
   const k = mapKey(key);
-  if (!defaultNs) return k;
-  if (typeof key === 'string' && key.includes('/')) return k;
-  if (typeof key === 'string') return `${defaultNs}/${k}`;
-  return k;
+  if (!defaultNs || typeof key !== 'string' || token[0] === '"' || token[0] === '\\' ||
+      token[0] === '#') return k;
+  if (k.startsWith('_/')) return k.slice(2);
+  return k.includes('/') ? k : `${defaultNs}/${k}`;
 }
 
 /**
