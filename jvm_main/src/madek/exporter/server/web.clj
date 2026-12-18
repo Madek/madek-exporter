@@ -313,6 +313,11 @@
 
 (defonce download-future (atom nil))
 
+(defonce ^:private download-lifecycle-lock
+  "Serializes stop/start so a stale schema completion cannot replace a newer
+  download future between generation check and installation."
+  (Object.))
+
 (def ^:private download-stop-await-ms 5000)
 
 (defn- download-cancelled? []
@@ -429,40 +434,43 @@
   "Cancel in-flight download work, await a brief shutdown, and recreate the
   HTTP pool so a restart is not starved by leaked connections."
   []
-  (control/bump-generation!)
-  (swap! state/db assoc-in [:download :cancel-requested] true)
-  (export/abort-parallel-downloads!)
-  (when-let [f @download-future]
-    (when-not (realized? f)
-      (future-cancel f))
-    (try
-      (deref f download-stop-await-ms ::timeout)
-      (catch Exception _))
-    (reset! download-future nil))
+  (locking download-lifecycle-lock
+    (control/bump-generation!)
+    (swap! state/db assoc-in [:download :cancel-requested] true)
+    (export/abort-parallel-downloads!)
+    (when-let [f @download-future]
+      (when-not (realized? f)
+        (future-cancel f))
+      (try
+        (deref f download-stop-await-ms ::timeout)
+        (catch Exception _))
+      (reset! download-future nil)))
   (utils/reset-http-conn-manager!))
 
 (defn- reset-download-progress!
   "Hard-clear progress so a restart never reuses stale items/errors.
-  Bumps download-generation so the new run has a fresh token."
+  Bumps download-generation so the new run has a fresh token.
+  Returns the new generation from the same swap (do not re-read afterward)."
   []
   (request-log/clear!)
   (export-meta-data-schema/reset-cache!)
   (export-meta-keys/reset-cache!)
-  (swap! state/db
-         (fn [db]
-           (-> db
-               (update-in [:download :download-generation] (fnil inc 0))
-               (assoc-in [:download :download-started] true)
-               (assoc-in [:download :download-finished] false)
-               (assoc-in [:download :download-cancelled] false)
-               (assoc-in [:download :cancel-requested] false)
-               (assoc-in [:download :download-started-at] (now-ms))
-               (assoc-in [:download :download-finished-at] nil)
-               (assoc-in [:download :download-seconds] nil)
-               (assoc-in [:download :api-timings] {})
-               (assoc-in [:download :errors] nil)
-               (assoc-in [:download :items] {})
-               (assoc-in [:download :data-check] nil)))))
+  (-> (swap! state/db
+             (fn [db]
+               (-> db
+                   (update-in [:download :download-generation] (fnil inc 0))
+                   (assoc-in [:download :download-started] true)
+                   (assoc-in [:download :download-finished] false)
+                   (assoc-in [:download :download-cancelled] false)
+                   (assoc-in [:download :cancel-requested] false)
+                   (assoc-in [:download :download-started-at] (now-ms))
+                   (assoc-in [:download :download-finished-at] nil)
+                   (assoc-in [:download :download-seconds] nil)
+                   (assoc-in [:download :api-timings] {})
+                   (assoc-in [:download :errors] nil)
+                   (assoc-in [:download :items] {})
+                   (assoc-in [:download :data-check] nil))))
+      (get-in [:download :download-generation])))
 
 (def snatch-dl-exception-params
   {:return-fn (fn [e]
@@ -473,56 +481,59 @@
 
 (defn start-download-future [id runs recursive? skip-media-files? prefix-meta-key
                              http-options gen]
-  (let [owned (atom nil)
-        still-current? (fn [] (identical? @owned @download-future))
-        entity-type (-> @state/db :download :entity :type)
-        f (future
-            (binding [control/*download-generation* gen]
-              (catcher/snatch
-               {:return-fn (fn [e]
-                             (when (still-current?)
-                               (if (or (download-cancelled?)
-                                       (= :download-cancelled (:type (ex-data e))))
-                                 (mark-download-cancelled!)
-                                 (mark-download-failed! e))))
-                :throwable Throwable}
-               (doseq [run runs]
-                 (control/ensure-not-cancelled!)
-                 (info "export-run" {:label (:label run)
-                                     :transport (:transport run)
-                                     :target-dir (:target-dir run)
-                                     :entry-point (:entry-point run)})
-                 (with-api-timing (:label run)
-                   (fn []
-                     (binding [api/*export-api-label* (:label run)]
-                       (case (:transport run)
-                         :rest
-                         (let [ctx (export-api-v2/context (:entry-point run) http-options)]
-                           (case entity-type
-                             :collection (export-api-v2/download-set
-                                          ctx id (:target-dir run) recursive?
-                                          skip-media-files? prefix-meta-key)
-                             :media-entry (export-api-v2/download-media-entry
-                                           ctx id (:target-dir run) skip-media-files?
-                                           prefix-meta-key)))
-                         ;; :roa (default)
-                         (case entity-type
-                           :collection (export/download-set
-                                        id (:target-dir run) recursive? skip-media-files?
-                                        prefix-meta-key (:entry-point run) http-options)
-                           :media-entry (export/download-media-entry
-                                         id (:target-dir run) skip-media-files? prefix-meta-key
-                                         (:entry-point run) http-options)))))))
-               (when (still-current?)
-                 (if (download-cancelled?)
-                   (mark-download-cancelled!)
-                   (do
-                     (finish-download-timing!)
-                     (swap! state/db
-                            (fn [db] (assoc-in db [:download :download-finished] true)))
-                     (notify-download-ui!)))))))]
-    (reset! owned f)
-    (reset! download-future f)))
+  (locking download-lifecycle-lock
+    (when (= gen (control/current-generation))
+      (let [owned (atom nil)
+            still-current? (fn [] (identical? @owned @download-future))
+            entity-type (-> @state/db :download :entity :type)
+            f (future
+                (binding [control/*download-generation* gen]
+                  (catcher/snatch
+                   {:return-fn (fn [e]
+                                 (when (still-current?)
+                                   (if (or (download-cancelled?)
+                                           (= :download-cancelled (:type (ex-data e))))
+                                     (mark-download-cancelled!)
+                                     (mark-download-failed! e))))
+                    :throwable Throwable}
+                   (doseq [run runs]
+                     (control/ensure-not-cancelled!)
+                     (info "export-run" {:label (:label run)
+                                         :transport (:transport run)
+                                         :target-dir (:target-dir run)
+                                         :entry-point (:entry-point run)})
+                     (with-api-timing (:label run)
+                       (fn []
+                         (binding [api/*export-api-label* (:label run)]
+                           (case (:transport run)
+                             :rest
+                             (let [ctx (export-api-v2/context (:entry-point run) http-options)]
+                               (case entity-type
+                                 :collection (export-api-v2/download-set
+                                              ctx id (:target-dir run) recursive?
+                                              skip-media-files? prefix-meta-key)
+                                 :media-entry (export-api-v2/download-media-entry
+                                               ctx id (:target-dir run) skip-media-files?
+                                               prefix-meta-key)))
+                             ;; :roa (default)
+                             (case entity-type
+                               :collection (export/download-set
+                                            id (:target-dir run) recursive? skip-media-files?
+                                            prefix-meta-key (:entry-point run) http-options)
+                               :media-entry (export/download-media-entry
+                                             id (:target-dir run) skip-media-files? prefix-meta-key
+                                             (:entry-point run) http-options)))))))
+                   (when (still-current?)
+                     (if (download-cancelled?)
+                       (mark-download-cancelled!)
+                       (do
+                         (finish-download-timing!)
+                         (swap! state/db
+                                (fn [db] (assoc-in db [:download :download-finished] true)))
+                         (notify-download-ui!)))))))]
+        (reset! owned f)
+        (reset! download-future f)
+        f))))
 
 (defn- download-meta-data-schema-for-run! [run http-options]
   (case (:transport run)
@@ -542,8 +553,10 @@
                    {:status 500 :body (client-error-body e)})
       :throwable Throwable}
      (stop-download-work!)
-     (reset-download-progress!)
-     (let [id (-> @state/db :download :entity :uuid)
+     (let [;; Generation from the reset swap itself — never re-read afterward,
+           ;; or a concurrent restart can make this request adopt the newer token.
+           gen (reset-download-progress!)
+           id (-> @state/db :download :entity :uuid)
            target-dir (-> @state/db :download :target-directory)
            recursive? (-> @state/db :download :recursive not not)
            skip-media-files? (-> @state/db :download :skip_media_files not not)
@@ -552,10 +565,7 @@
            base-url (-> @state/db :connection :url)
            api-mode (api/current-mode)
            runs (api/export-runs base-url target-dir api-mode)
-           http-options (state/connection-http-options)
-           ;; Capture once after reset so schema fetches and the download future
-           ;; share ownership; a concurrent restart must not adopt this gen.
-           gen (control/current-generation)]
+           http-options (state/connection-http-options)]
        (reset! gen* gen)
        (info "download" {:api-mode api-mode
                          :suggested-url (get-in @state/db [:connection :suggested-url])

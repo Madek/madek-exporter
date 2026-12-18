@@ -126,6 +126,77 @@
         (finally
           (.delete (io/file path)))))))
 
+(deftest chunked-206-without-content-length-uses-range-body-length
+  (testing "206 bytes 10-26/* ending early must resume again when CL is absent"
+    (let [path (tmp-path)
+          first-bytes (byte-array (take 10 payload))
+          short-mid (byte-array (take 9 (drop 10 payload)))
+          rest-bytes (byte-array (drop 19 payload))
+          calls (atom 0)
+          first (stream-response
+                 200
+                 first-bytes
+                 {"content-length" (str (alength payload))})
+          mid (stream-response
+               206
+               short-mid
+               {"content-range" "bytes 10-26/*"})
+          final (stream-response
+                 206
+                 rest-bytes
+                 {"content-range" (str "bytes 19-" (dec (alength payload))
+                                       "/" (alength payload))
+                  "content-length" (str (alength rest-bytes))})
+          refetch! (fn [_]
+                     (let [n (swap! calls inc)]
+                       (if (= n 1) mid final)))]
+      (try
+        (reset! state/db {:download {:cancel-requested false
+                                     :download-generation 1}})
+        (is (= (alength payload)
+               (files/save-http-stream! first path nil refetch!)))
+        (is (= (seq payload)
+               (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path))))))
+        (is (>= @calls 2))
+        (finally
+          (.delete (io/file path)))))))
+
+(deftest rewrite-without-length-keeps-known-total
+  (testing "chunked 200 rewrite with no CL must not accept a short file as complete"
+    (let [path (tmp-path)
+          first-bytes (byte-array (take 10 payload))
+          short-rewrite (byte-array (take 10 payload))
+          calls (atom 0)
+          first (stream-response
+                 200
+                 first-bytes
+                 {"content-length" (str (alength payload))})
+          bad-206 (stream-response
+                   206
+                   payload
+                   {"content-range" (str "bytes 0-" (dec (alength payload))
+                                         "/" (alength payload))
+                    "content-length" (str (alength payload))})
+          short-200 (stream-response 200 short-rewrite {})
+          full-200 (stream-response
+                    200
+                    payload
+                    {"content-length" (str (alength payload))})
+          refetch! (fn [headers]
+                     (let [n (swap! calls inc)]
+                       (if (get headers "Range")
+                         bad-206
+                         (if (<= n 2) short-200 full-200))))]
+      (try
+        (reset! state/db {:download {:cancel-requested false
+                                     :download-generation 1}})
+        (is (= (alength payload)
+               (files/save-http-stream! first path nil refetch!)))
+        (is (= (seq payload)
+               (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path))))))
+        (finally
+          (.delete (io/file path)))))))
+
 (deftest zero-offset-partial-206-keeps-known-total
   (testing "Range bytes=0- then 206 bytes 0-9/* must not replace known total with 10"
     (let [path (tmp-path)

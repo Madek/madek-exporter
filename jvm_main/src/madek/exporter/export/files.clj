@@ -212,23 +212,36 @@
   (let [f (io/file path)]
     (if (.isFile f) (.length f) 0)))
 
+(defn- content-range-body-length
+  "Byte count of this response body from Content-Range start-end, when present."
+  [response]
+  (when-let [{:keys [start end]} (parse-content-range response)]
+    (when (and (number? start) (number? end) (>= end start))
+      (inc (- end start)))))
+
 (defn- stream-copy-lengths
   "Expected bytes in this response body and the whole-file total.
   `known-total` is carried across resume attempts so a 206 with an unknown
   Content-Range total (e.g. `bytes 10-19/*`) cannot shrink the expected size
-  and silently accept an incomplete file. A full rewrite may replace it."
+  and silently accept an incomplete file. A full rewrite may replace it when
+  the response advertises a new length; otherwise the known total is kept.
+  When Content-Length is absent, Content-Range endpoints still define this
+  response's expected byte count."
   [response written rewrite? known-total]
   (let [cl (header-content-length response)
+        range-body (content-range-body-length response)
+        this-copy (or cl range-body)
         range-total (header-content-range-total response)
         from-response (or range-total
                           (when (and cl rewrite?) cl)
-                          (when (and cl (not rewrite?) (pos? written))
-                            (+ written cl))
-                          cl)
+                          (when (and this-copy (not rewrite?) (pos? written))
+                            (+ written this-copy))
+                          cl
+                          (when rewrite? this-copy))
         file-total (if rewrite?
                      (or from-response known-total)
                      (or known-total from-response))]
-    {:this-copy cl :file-total file-total}))
+    {:this-copy this-copy :file-total file-total}))
 
 (defn- backoff-before-resume! [attempt]
   (ensure-not-cancelled!)
@@ -380,7 +393,9 @@
                     (if (:rewrite? resumed) 0 written')
                     (:attempt resumed)
                     (:rewrite? resumed)
-                    (if (:rewrite? resumed) nil known-total')))))))))
+                    ;; Keep known-total across rewrite; stream-copy-lengths
+                    ;; replaces it only when the new response advertises length.
+                    known-total'))))))))
 
 ;### DL Previews ##############################################################
 

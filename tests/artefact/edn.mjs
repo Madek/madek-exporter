@@ -210,8 +210,15 @@ class Reader {
   }
 
   readMap() {
+    return this.readMapInto({}, null);
+  }
+
+  readNamespacedMap(ns) {
+    return this.readMapInto({}, ns);
+  }
+
+  readMapInto(obj, defaultNs) {
     this.i += 1;
-    const obj = {};
     while (true) {
       this.skip();
       if (this.eof()) throw new Error('unterminated EDN map');
@@ -221,7 +228,7 @@ class Reader {
       }
       const key = this.readValue();
       const val = this.readValue();
-      obj[mapKey(key)] = val;
+      obj[namespacedMapKey(key, defaultNs)] = val;
     }
   }
 
@@ -235,11 +242,13 @@ class Reader {
       return this.readString();
     }
     if (this.peek() === ':') {
-      // #:ns{...} namespaced map — flatten keys as given
+      // #:ns{:key v} → {"ns/key": v}; already-qualified keys stay unchanged.
       this.i += 1;
+      const nsStart = this.i;
       while (!this.eof() && this.isIdentChar(this.peek())) this.i += 1;
+      const ns = this.src.slice(nsStart, this.i);
       this.skip();
-      return this.readMap();
+      return this.readNamespacedMap(ns);
     }
     const tagStart = this.i;
     while (!this.eof() && this.isIdentChar(this.peek())) this.i += 1;
@@ -256,6 +265,15 @@ function mapKey(key) {
   if (typeof key === 'string') return key;
   if (typeof key === 'number' || typeof key === 'boolean') return String(key);
   return String(key);
+}
+
+/** Apply EDN #:ns{...} rules: unqualified keyword keys become ns/name. */
+function namespacedMapKey(key, defaultNs) {
+  const k = mapKey(key);
+  if (!defaultNs) return k;
+  if (typeof key === 'string' && key.includes('/')) return k;
+  if (typeof key === 'string') return `${defaultNs}/${k}`;
+  return k;
 }
 
 /**

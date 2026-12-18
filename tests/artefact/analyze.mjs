@@ -438,7 +438,15 @@ function performanceWindow(entries) {
   for (const entry of entries) {
     const at = pick(entry, KEY_ALIASES.at);
     if (!at) continue;
-    if (start == null || String(at) < String(start)) start = at;
+    // `at` is completion time; subtract duration so the window includes the
+    // first request's full ms (e.g. 5s then 1s → ~6s, not ~1s).
+    const atMs = parseIsoMs(at);
+    const ms = Number(pick(entry, KEY_ALIASES.ms));
+    const startCandidate =
+      atMs != null && Number.isFinite(ms) && ms >= 0
+        ? new Date(atMs - ms).toISOString()
+        : at;
+    if (start == null || String(startCandidate) < String(start)) start = startCandidate;
     if (end == null || String(at) > String(end)) end = at;
   }
   return { start, end };
@@ -531,11 +539,45 @@ function failedRequestFromEntry(entry, error) {
   };
 }
 
+function isLocalExportFailure(errorText) {
+  const text = String(errorText || '');
+  return /Permission denied|FileNotFoundException|No space left|ENOSPC|EACCES|EROFS|disk full|Read-only file system/i.test(
+    text
+  );
+}
+
+function isTransferBodyError(errorText) {
+  if (!errorText) return false;
+  if (isLocalExportFailure(errorText)) return false;
+  if (parseExpectedReceived(errorText)) return true;
+  return /content-length|truncated|data-stream|resume retries|SocketTimeout|Connection reset|Incomplete/i.test(
+    String(errorText)
+  );
+}
+
+function unfinishedApiLabels(stateSnap) {
+  if (stateSnap == null) return [];
+  const items = pick(downloadState(stateSnap), KEY_ALIASES.items);
+  if (!items || typeof items !== 'object' || Array.isArray(items)) return [];
+  const labels = new Set();
+  for (const key of Object.keys(items)) {
+    const m = String(key).match(/^(api-v2|api)(?=:)/);
+    if (m) labels.add(m[1] === 'api-v2' ? 'v2' : 'v1');
+  }
+  return [...labels];
+}
+
 function failedDownloadBodyEntries(entries, stateSnap) {
   const errorText = downloadErrorText(stateSnap);
   if (!errorText) return [];
+  // Local filesystem/export failures stay as download-error in state analysis;
+  // do not rewrite successful HTTP stream rows to ERR.
+  if (!isTransferBodyError(errorText)) {
+    return [];
+  }
   const sizes = parseExpectedReceived(errorText);
   const fileIds = unfinishedMediaFileIds(stateSnap);
+  const apiLabels = unfinishedApiLabels(stateSnap);
   const streams = [];
   if (Array.isArray(entries)) {
     for (const entry of entries) {
@@ -557,17 +599,27 @@ function failedDownloadBodyEntries(entries, stateSnap) {
   if (sizeMatches.length === 1) {
     matched = sizeMatches;
   } else if (sizeMatches.length > 1) {
-    const narrowed = sizeMatches.filter((entry) =>
+    let narrowed = sizeMatches.filter((entry) =>
       fileIds.some((id) => String(pick(entry, KEY_ALIASES.url) || '').includes(id))
     );
-    matched = narrowed.length ? narrowed : sizeMatches;
+    if (narrowed.length > 1 && apiLabels.length === 1) {
+      narrowed = narrowed.filter((entry) => apiFamily(pick(entry, KEY_ALIASES.url)) === apiLabels[0]);
+    }
+    matched = narrowed.length === 1 ? narrowed : [];
   } else if (idMatches.length === 1) {
     matched = idMatches;
+  } else if (idMatches.length > 1 && apiLabels.length === 1) {
+    const narrowed = idMatches.filter(
+      (entry) => apiFamily(pick(entry, KEY_ALIASES.url)) === apiLabels[0]
+    );
+    matched = narrowed.length === 1 ? narrowed : [];
   }
 
-  if (matched.length) {
+  if (matched.length === 1) {
     return matched.map((entry) => failedRequestFromEntry(entry, errorText));
   }
+  // Ambiguous dual-export matches: keep an uncorrelated body error instead of
+  // marking every matching stream (including successful ones) as failed.
   return [
     {
       method: 'GET',
