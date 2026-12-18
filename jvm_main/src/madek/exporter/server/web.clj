@@ -529,7 +529,10 @@
                        (do
                          (finish-download-timing!)
                          (swap! state/db
-                                (fn [db] (assoc-in db [:download :download-finished] true)))
+                                (fn [db]
+                                  (if (timing-owned-by? db gen)
+                                    (assoc-in db [:download :download-finished] true)
+                                    db)))
                          (notify-download-ui!)))))))]
         (reset! owned f)
         (reset! download-future f)
