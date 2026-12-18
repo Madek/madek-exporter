@@ -610,6 +610,8 @@
                (str " (" n ")"))])]
          [debug-failed-requests-link]
          (when @open?*
+           [stop-timer-component])
+         (when @open?*
            (when (pos? n)
              [logs-filter-buttons filter*])
            (cond
@@ -627,7 +629,6 @@
 (defn downloading-component []
   [:div
    [:h2 (i18n/t :download/downloading-now)]
-   [stop-timer-component]
    [entity-export-line-component]
    [progress-detail-component]
    [logs-component]
@@ -655,7 +656,6 @@
    [:h2 (if (:download-cancelled @download*)
           (i18n/t :download/cancelled)
           (i18n/t :download/finished))]
-   [stop-timer-component]
    [entity-export-line-component]
    [progress-detail-component]
    [logs-component]

@@ -28,8 +28,5 @@
 #/entries/84a381dc-8566-4a1d-8cf5-418d7cb4ec33
 #/entries/katalog_viper_basel_2003
 #/entries/2ad435f6-4471-413a-9410-d1c858e9d445
-#/sets/festivalarchive_viper_experimental
+/sets/festivalarchive_viper_experimental
 #/sets/8f29f690-da5f-491d-9b43-d9cefa70c759
-
-/entries/katalog_viper_basel_2003
-/sets/8f29f690-da5f-491d-9b43-d9cefa70c759
