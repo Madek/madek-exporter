@@ -27,6 +27,7 @@ import {
   connectSente,
   downloadSnapshot,
   downloadFinished,
+  downloadFinishedForTarget,
   downloadFailedReason,
 } from './sente.mjs';
 
@@ -851,14 +852,16 @@ async function runExportWizardUi(
     }
   })();
 
+  // Schema fetch runs inside POST /download before 202; use the full export
+  // timeout, not a fixed 30s budget.
   const downloadWait = waitForJvmResponse(page, {
     method: 'POST',
     pathRe: /^\/download$/,
-    timeoutMs: 30_000,
+    timeoutMs,
   });
-  await page.getByRole('button', { name: /Start Download\/Export!/i }).click();
   let startRes;
   try {
+    await page.getByRole('button', { name: /Start Download\/Export!/i }).click();
     startRes = await parsePlaywrightResponse(await downloadWait);
   } finally {
     stopStartSampling = true;
@@ -1197,23 +1200,26 @@ async function main() {
 
         try {
           await waitUntil(
-            () => downloadFinished(sente.getDb()),
+            () => downloadFinishedForTarget(sente.getDb(), downloadDir),
             15_000,
-            `Sente download-finished for ${index}`
+            `Sente download-finished for ${index} (target ${downloadDir})`
           );
-        } catch {
-          /* fall through — missing finished flag is a capture failure below */
+        } catch (err) {
+          if (!routeFailed) {
+            failRoute(err.message || String(err));
+          }
         }
 
         const db = sente.getDb();
         writeJson(path.join(routeDir, 'state.json'), downloadSnapshot(db), fs);
         const reason = downloadFailedReason(db);
         if (reason && !routeFailed) failRoute(reason);
-        if (!downloadFinished(db) && !routeFailed) {
+        if (!downloadFinishedForTarget(db, downloadDir) && !routeFailed) {
           // Do not invent download-finished: the finished heading also appears
-          // after mark-download-failed!, and a stale Sente snapshot can hide errors.
+          // after mark-download-failed!, and a stale Sente snapshot from a prior
+          // route can hide the current export's errors.
           failRoute(
-            `Sente download-finished missing after export UI finished (capture incomplete)`
+            `Sente download-finished missing or stale for target ${downloadDir} (capture incomplete)`
           );
         }
 

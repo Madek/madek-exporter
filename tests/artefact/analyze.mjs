@@ -26,6 +26,7 @@ const KEY_ALIASES = {
   entries: ['entries', ':entries'],
   download: ['download', ':download'],
   ok: ['ok', ':ok'],
+  equal: ['equal?', ':equal?', 'equal', 'equal_'],
   errors: ['errors', ':errors'],
   kind: ['kind', ':kind'],
   url: ['url', ':url', 'uri', ':uri'],
@@ -291,6 +292,11 @@ function errorsPresent(download) {
 function compareOkFlag(body) {
   if (body == null || typeof body !== 'object') return undefined;
   return getField(body, KEY_ALIASES.ok);
+}
+
+function compareEqualFlag(body) {
+  if (body == null || typeof body !== 'object') return undefined;
+  return getField(body, KEY_ALIASES.equal);
 }
 
 function pick(obj, names) {
@@ -634,6 +640,14 @@ function comparePassed(compareSnap) {
     reasons.push('compare body.ok is false');
   } else if (ok !== true && normalizeToken(ok) !== 'true') {
     reasons.push('compare body.ok is not true');
+  }
+
+  // compare-trees sets ok:true when the check ran; equal? is false when trees differ.
+  const equal = compareEqualFlag(body);
+  if (equal === false || normalizeToken(equal) === 'false') {
+    reasons.push('compare body.equal? is false (export trees differ)');
+  } else if (equal !== true && normalizeToken(equal) !== 'true') {
+    reasons.push('compare body.equal? is not true');
   }
   return { ok: reasons.length === 0, reasons };
 }

@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { applyPatch } from './patch.mjs';
 import { unpackSente, isHandshake } from './edn.mjs';
 
@@ -283,6 +284,25 @@ export function downloadSnapshot(db) {
 
 export function downloadFinished(db) {
   return Boolean(db?.download?.['download-finished']);
+}
+
+/**
+ * True when Sente reports finished for this route's target directory.
+ * Avoids accepting a previous route's stale download-finished snapshot.
+ */
+export function downloadFinishedForTarget(db, targetDir) {
+  if (!downloadFinished(db)) return false;
+  if (!targetDir) return false;
+  const raw =
+    db?.download?.['target-directory'] ??
+    db?.download?.target_directory ??
+    db?.download?.[':target-directory'];
+  if (raw == null || raw === '') return false;
+  try {
+    return path.resolve(String(raw)) === path.resolve(String(targetDir));
+  } catch {
+    return String(raw) === String(targetDir);
+  }
 }
 
 export function downloadFailedReason(db) {
