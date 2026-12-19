@@ -3,6 +3,7 @@
     [madek.app.main.env :as env]
 
     [madek.app.main.file-logger :as file-log]
+    [madek.app.main.output-redactor :as redactor]
 
     [cljs.nodejs :as nodejs]
     ))
@@ -15,15 +16,16 @@
 
 (def min-java-major 21)
 
-(defn- redact-password
-  "The JVM Basic-auth password must never reach the console or app.log, even if
-  the child process echoes it."
-  [chunk]
-  (let [text (str chunk)
-        password (str env/jvm-password)]
-    (if (seq password)
-      (.join (.split text password) "***redacted***")
-      text)))
+(defn- pipe-jvm-output!
+  "Log a JVM output stream through its own redactor, before formatting."
+  [stream level tag]
+  (let [{:keys [push flush]} (redactor/make-redactor #(str env/jvm-password))
+        emit! (fn [text]
+                (when (seq text)
+                  (.log js/console (str tag " " text))
+                  (file-log/log! level tag {:chunk text})))]
+    (.on stream "data" (fn [chunk] (emit! (push chunk))))
+    (.on stream "end" (fn [] (emit! (flush))))))
 
 (defn parse-java-major [s]
   (some->> (re-find #"version \"([0-9]+)" s)
@@ -103,16 +105,8 @@
                (file-log/log! "ERROR" "JVM-MAIN_EXIT_ABNORMAL" {:code code :signal signal})))
            (when (and (not code) signal)
              (file-log/log! "WARN" "JVM-MAIN_EXIT_SIGNAL" {:signal signal}))))
-    (.on (.-stdout @jvm-main-process-child) "data"
-         (fn [chunk]
-           (let [text (redact-password chunk)]
-             (.log js/console (str "JVM-MAIN_OUT " text))
-             (file-log/log! "INFO" "JVM-MAIN_OUT" {:chunk text}))))
-    (.on (.-stderr @jvm-main-process-child) "data"
-         (fn [chunk]
-           (let [text (redact-password chunk)]
-             (.log js/console (str "JVM-MAIN_ERR " text))
-             (file-log/log! "ERROR" "JVM-MAIN_ERR" {:chunk text}))))
+    (pipe-jvm-output! (.-stdout @jvm-main-process-child) "INFO" "JVM-MAIN_OUT")
+    (pipe-jvm-output! (.-stderr @jvm-main-process-child) "ERROR" "JVM-MAIN_ERR")
     ;(js/setTimeout #(.log js/console @jvm-main-process-child) 1000)
     ))
 

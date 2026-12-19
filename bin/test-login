@@ -78,6 +78,7 @@ $LEIN test :only madek.exporter.export-fake-api-test
 $LEIN test :only madek.exporter.export.files-stream-test
 $LEIN test :only madek.exporter.server.web-cancel-test
 $LEIN test :only madek.exporter.server.main-test
+"${ROOT}/bin/test-electron-main"
 stop_fake
 
 start_fake "$V1_ONLY_PORT" FAKE_MADEK_API_V2_DISABLED=1
