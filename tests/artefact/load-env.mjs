@@ -85,6 +85,24 @@ export function redactSecrets(value, secrets = []) {
   return walk(value);
 }
 
+/**
+ * Replace every secret (and its `e2e:<secret>` Basic-auth base64) in plain text.
+ * @param {string} text
+ * @param {string[]} [secrets]
+ * @returns {string}
+ */
+export function redactText(text, secrets = []) {
+  const needles = new Set();
+  for (const secret of secrets) {
+    if (typeof secret !== 'string' || !secret) continue;
+    needles.add(secret);
+    needles.add(Buffer.from(`e2e:${secret}`).toString('base64'));
+  }
+  let out = String(text);
+  for (const needle of needles) out = out.split(needle).join('***redacted***');
+  return out;
+}
+
 export function currentSecrets() {
   return [
     process.env.MADEK_TOKEN,

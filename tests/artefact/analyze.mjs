@@ -14,45 +14,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  KEY_ALIASES,
+  apiFamily,
+  getField,
+  hasOwn,
+  isMadekEntry,
+  madekStatusFailed,
+  normalizeToken,
+  parseHttpStatus,
+  pathOfUrl,
+} from './requests.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const RUNS_ROOT = path.join(ROOT, 'tmp', 'artefact-tests');
-
-const KEY_ALIASES = {
-  status: ['status', ':status', 'statusCode', 'status_code'],
-  body: ['body', ':body'],
-  availability: ['availability', ':availability'],
-  apiStatus: ['api-status', ':api-status', 'apiStatus', 'api_status'],
-  entries: ['entries', ':entries'],
-  download: ['download', ':download'],
-  ok: ['ok', ':ok'],
-  equal: ['equal?', ':equal?', 'equal', 'equal_'],
-  errors: ['errors', ':errors'],
-  kind: ['kind', ':kind'],
-  url: ['url', ':url', 'uri', ':uri'],
-  method: ['method', ':method'],
-  ms: ['ms', ':ms'],
-  at: ['at', ':at'],
-  headers: ['headers', ':headers'],
-  title: ['title', ':title'],
-  entity: ['entity', ':entity'],
-  items: ['items', ':items'],
-  counts: ['counts', ':counts'],
-  speakingUrl: ['speaking-url', ':speaking-url', 'speakingUrl', 'speaking_url'],
-  finished: [
-    'download-finished',
-    ':download-finished',
-    'download_finished',
-    'downloadFinished',
-  ],
-  cancelled: [
-    'download-cancelled',
-    ':download-cancelled',
-    'download_cancelled',
-    'downloadCancelled',
-  ],
-  downloadError: ['download-error', ':download-error', 'download_error', 'downloadError'],
-};
 
 function usage(exitCode = 0) {
   const text = `Usage: ./bin/test-artefact-analyze [run-dir]
@@ -71,23 +46,6 @@ function die(message) {
   process.exit(1);
 }
 
-function hasOwn(obj, key) {
-  return obj != null && Object.prototype.hasOwnProperty.call(obj, key);
-}
-
-function getField(obj, names) {
-  if (obj == null || typeof obj !== 'object') return undefined;
-  for (const name of names) {
-    if (hasOwn(obj, name)) return obj[name];
-  }
-  return undefined;
-}
-
-function normalizeToken(value) {
-  if (value == null) return '';
-  return String(value).trim().replace(/^:+/, '').toLowerCase();
-}
-
 function isTruthyFlag(value) {
   if (value === true) return true;
   if (value === false || value == null) return false;
@@ -95,28 +53,9 @@ function isTruthyFlag(value) {
   return token === 'true' || token === '1' || token === 'yes';
 }
 
-function parseHttpStatus(value) {
-  if (value == null || value === '') return { kind: 'missing' };
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return { kind: 'code', code: value };
-  }
-  const raw = String(value).trim();
-  if (!raw) return { kind: 'missing' };
-  if (normalizeToken(raw) === 'err') return { kind: 'err', raw };
-  if (/^\d+$/.test(raw)) return { kind: 'code', code: Number(raw) };
-  return { kind: 'other', raw };
-}
-
 function is2xx(status) {
   const parsed = parseHttpStatus(status);
   return parsed.kind === 'code' && parsed.code >= 200 && parsed.code < 300;
-}
-
-function madekStatusFailed(status) {
-  const parsed = parseHttpStatus(status);
-  if (parsed.kind === 'missing' || parsed.kind === 'err') return true;
-  if (parsed.kind === 'code') return parsed.code >= 400;
-  return true;
 }
 
 function looksLikeHttpWrapper(snapshot) {
@@ -224,35 +163,6 @@ function listRouteDirs(runDir) {
     .map((ent) => ent.name)
     .sort()
     .map((name) => ({ name, dir: path.join(routesDir, name) }));
-}
-
-function pathOfUrl(url) {
-  const raw = String(url || '');
-  try {
-    return new URL(raw, 'http://local.invalid').pathname || raw.split('?')[0];
-  } catch {
-    return raw.split('?')[0];
-  }
-}
-
-function apiFamily(url) {
-  const pathname = pathOfUrl(url);
-  if (/(^|\/)api-v2(\/|$)/.test(pathname)) return 'v2';
-  if (/(^|\/)api(\/|$)/.test(pathname)) return 'v1';
-  return null;
-}
-
-function looksLikeMadekUrl(url) {
-  return apiFamily(url) != null;
-}
-
-function isMadekEntry(entry) {
-  if (entry == null || typeof entry !== 'object') return false;
-  const kind = getField(entry, KEY_ALIASES.kind);
-  if (kind != null && kind !== '') {
-    return normalizeToken(kind) === 'madek';
-  }
-  return looksLikeMadekUrl(getField(entry, KEY_ALIASES.url));
 }
 
 function performanceEntries(snapshot) {
@@ -528,11 +438,27 @@ function unfinishedMediaItems(stateSnap) {
     const files = pick(item, ['media-files', ':media-files', 'media_files']);
     const ids = [];
     if (files && typeof files === 'object') {
-      const keys = Array.isArray(files)
-        ? files.map((file) => (file && typeof file === 'object' ? pick(file, ['id', ':id']) : file))
-        : Object.keys(files);
-      for (const id of keys) {
+      const fileList = Array.isArray(files)
+        ? files.map((file) => [
+            file && typeof file === 'object' ? pick(file, ['id', ':id']) : file,
+            file,
+          ])
+        : Object.entries(files);
+      for (const [id, file] of fileList) {
         if (id) ids.push(String(id));
+        // Previews have their own data-stream URLs (`/previews/:id/data-stream`).
+        const previews =
+          file && typeof file === 'object' ? pick(file, ['previews', ':previews']) : null;
+        if (previews && typeof previews === 'object') {
+          const previewIds = Array.isArray(previews)
+            ? previews.map((preview) =>
+                preview && typeof preview === 'object' ? pick(preview, ['id', ':id']) : preview
+              )
+            : Object.keys(previews);
+          for (const previewId of previewIds) {
+            if (previewId) ids.push(String(previewId));
+          }
+        }
       }
     }
     out.push({ api, ids });

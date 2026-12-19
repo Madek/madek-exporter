@@ -242,10 +242,16 @@
                             (+ written this-copy))
                           cl
                           (when rewrite? this-copy))
-        file-total (if rewrite?
-                     (or from-response known-total)
-                     (or known-total from-response))]
-    {:this-copy this-copy :file-total file-total}))
+        ;; A 206 with an unknown Content-Range total and no earlier known
+        ;; total cannot confirm that the file is complete.
+        unconfirmed? (and (= 206 (:status response))
+                          (nil? range-total)
+                          (nil? known-total))
+        file-total (cond
+                     unconfirmed? nil
+                     rewrite? (or from-response known-total)
+                     :else (or known-total from-response))]
+    {:this-copy this-copy :file-total file-total :unconfirmed? unconfirmed?}))
 
 (defn- backoff-before-resume! [attempt]
   (ensure-not-cancelled!)
@@ -348,9 +354,8 @@
                         (content-range-matches-written? response written))
            ;; Pass the real `rewrite?` flag (not `not append?`): a zero-offset
            ;; 206 with an unknown total must keep `known-total`, not replace it.
-           {:keys [this-copy file-total]} (stream-copy-lengths response written
-                                                               rewrite?
-                                                               known-total)
+           {:keys [this-copy file-total unconfirmed?]}
+           (stream-copy-lengths response written rewrite? known-total)
            known-total' (or file-total known-total)
            start-n (if append? written 0)
            ;; Input close errors (e.g. after a read timeout/reset) must not
@@ -371,6 +376,7 @@
                                {:path path :written written' :total file-total
                                 :copied (:copied result) :expected this-copy})))
            truncated? (or (:truncated? result)
+                          unconfirmed?
                           (and file-total (< written' file-total)))]
        (cond
          (not truncated?)

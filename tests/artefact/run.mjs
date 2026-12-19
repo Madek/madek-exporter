@@ -16,7 +16,8 @@ import net from 'node:net';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { loadRepoEnv, redactSecrets, currentSecrets } from './load-env.mjs';
+import { hasFailedMadekRequest } from './requests.mjs';
+import { loadRepoEnv, redactSecrets, redactText, currentSecrets } from './load-env.mjs';
 import {
   makeJvmClient,
   waitForPort,
@@ -1275,6 +1276,9 @@ async function main() {
           if (!merged.ok && !routeFailed) {
             failRoute(`GET /debug/performance HTTP ${merged.status}`);
           }
+          if (hasFailedMadekRequest(perfEntries) && !routeFailed) {
+            failRoute('Madek request(s) failed (ERR, missing, or >= 400)');
+          }
         } catch (err) {
           if (!routeFailed) {
             failRoute(`GET /debug/performance failed: ${err.message || err}`);
@@ -1391,6 +1395,14 @@ function redactRunDir(runDir) {
       if (st.isDirectory()) {
         if (skipDirs.has(name)) continue;
         walk(p);
+        continue;
+      }
+      if (st.isFile() && /\.(log|txt)$/.test(name)) {
+        try {
+          fs.writeFileSync(p, redactText(fs.readFileSync(p, 'utf8'), secrets), 'utf8');
+        } catch {
+          /* leave unreadable files */
+        }
         continue;
       }
       if (!st.isFile() || !name.endsWith('.json')) continue;

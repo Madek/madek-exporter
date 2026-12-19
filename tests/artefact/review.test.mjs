@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { loadRepoEnv } from './load-env.mjs';
+import { loadRepoEnv, redactText } from './load-env.mjs';
+import { hasFailedMadekRequest } from './requests.mjs';
 import { downloadFinishedForTarget } from './sente.mjs';
 import { DEFAULT_JVM_REQUEST_TIMEOUT_MS, makeJvmClient } from './jvm.mjs';
 
@@ -84,6 +85,60 @@ test('body errors only correlate streams compatible with known file and API', (t
   assert.match(analyze([unrelated]), /GET ERR\s+https:\/\/example\.invalid\/api\/media-files\/unrelated\/data-stream/);
 });
 
+test('preview stream failures are not attributed to the original file', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artefact-preview-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const route = path.join(dir, 'routes', '1');
+  fs.mkdirSync(route, { recursive: true });
+  const write = (name, value) => fs.writeFileSync(path.join(route, name), JSON.stringify(value));
+  write('state.json', {
+    download: {
+      'download-finished': true,
+      errors: { 'download-error': 'expected: 100; received: 10' },
+      items: {
+        'api:entry': {
+          state: 'failed',
+          'media-files': { orig: { previews: { prev: {} } } },
+        },
+      },
+    },
+  });
+  write('performance.json', {
+    entries: [
+      { url: 'https://example.invalid/api/media-files/orig/data-stream', status: 200,
+        headers: { 'content-length': 500 } },
+      { url: 'https://example.invalid/api/previews/prev/data-stream', status: 200,
+        headers: { 'content-length': 100 } },
+    ],
+  });
+  const result = spawnSync(process.execPath, [
+    fileURLToPath(new URL('./analyze.mjs', import.meta.url)), dir,
+  ], { encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /GET ERR\s+https:\/\/example\.invalid\/api\/previews\/prev\/data-stream/);
+  assert.doesNotMatch(result.stdout, /GET ERR\s+https:\/\/example\.invalid\/api\/media-files\/orig/);
+});
+
+test('text logs are redacted, including the JVM Basic-auth header value', (t) => {
+  const secret = 'jvm-secret-value';
+  const basic = Buffer.from(`e2e:${secret}`).toString('base64');
+  assert.equal(
+    redactText(`password ${secret} auth ${basic} ok`, [secret]),
+    'password ***redacted*** auth ***redacted*** ok'
+  );
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artefact-redact-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const src = path.join(dir, 'app.log');
+  const dest = path.join(dir, 'electron.log');
+  fs.writeFileSync(src, `app ${secret}\n`);
+  fs.writeFileSync(dest, `electron ${secret}\n`);
+  const script = fileURLToPath(new URL('./redact-log.mjs', import.meta.url));
+  const env = { ...process.env, MADEK_JVM_PASSWORD: secret };
+  spawnSync(process.execPath, [script, src, dest], { env });
+  spawnSync(process.execPath, [script, dest], { env });
+  assert.equal(fs.readFileSync(dest, 'utf8'), 'electron ***redacted***\napp ***redacted***\n');
+});
+
 test('JVM requests are bounded by a default timeout and forward cancellation', async (t) => {
   const http = await import('node:http');
   const sockets = new Set();
@@ -100,4 +155,17 @@ test('JVM requests are bounded by a default timeout and forward cancellation', a
   setTimeout(() => ac.abort(), 50);
   await assert.rejects(client.request('/hang', { signal: ac.signal }));
   assert.ok(DEFAULT_JVM_REQUEST_TIMEOUT_MS > 0 && Number.isFinite(DEFAULT_JVM_REQUEST_TIMEOUT_MS));
+});
+
+test('capture treats recovered Madek 5xx entries as failed requests', () => {
+  const ok = { url: 'https://example.invalid/api/media-entries/a', status: 200 };
+  assert.equal(hasFailedMadekRequest([ok]), false);
+  assert.equal(
+    hasFailedMadekRequest([ok, { url: 'https://example.invalid/api-v2/x', status: 500 }]),
+    true
+  );
+  assert.equal(
+    hasFailedMadekRequest([{ url: 'https://example.invalid/other', status: 500 }]),
+    false
+  );
 });

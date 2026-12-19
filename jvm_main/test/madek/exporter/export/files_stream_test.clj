@@ -399,3 +399,39 @@
            (files/save-http-stream! first path nil (fn [_] oversized))))
       (finally
         (.delete (io/file path))))))
+
+(deftest unknown-total-206-without-earlier-length-is-not-complete
+  (testing "no initial length + 206 bytes 10-19/* must resume until a total confirms"
+    (let [path (tmp-path)
+          first-bytes (byte-array (take 10 payload))
+          pos (atom 0)
+          first {:status 200
+                 :headers {}
+                 :body (proxy [java.io.InputStream] []
+                         (read
+                           ([] -1)
+                           ([^bytes buf] (.read this buf 0 (alength buf)))
+                           ([^bytes buf off len]
+                            (if (>= @pos (alength first-bytes))
+                              (throw (SocketTimeoutException. "read timed out"))
+                              (let [n (min len (- (alength first-bytes) @pos))]
+                                (System/arraycopy first-bytes @pos buf off n)
+                                (swap! pos + n)
+                                n)))))}
+          mid (stream-response 206 (byte-array (take 10 (drop 10 payload)))
+                               {"content-range" "bytes 10-19/*"})
+          final (stream-response 206 (byte-array (drop 20 payload))
+                                 {"content-range" (str "bytes 20-" (dec (alength payload))
+                                                       "/" (alength payload))})
+          calls (atom 0)
+          refetch! (fn [_] (if (= 1 (swap! calls inc)) mid final))]
+      (try
+        (reset! state/db {:download {:cancel-requested false
+                                     :download-generation 1}})
+        (is (= (alength payload)
+               (files/save-http-stream! first path nil refetch!)))
+        (is (= 2 @calls))
+        (is (= (seq payload)
+               (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path))))))
+        (finally
+          (.delete (io/file path)))))))
