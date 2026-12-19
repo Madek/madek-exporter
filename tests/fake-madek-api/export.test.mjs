@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   FAKE_MEDIA_ENTRY_ID,
   FAKE_MEDIA_ENTRY_TITLE,
+  FAKE_MEDIA_FILE_BYTES,
   FAKE_MEDIA_FILE_ID,
   FAKE_SET_ID,
   FAKE_SET_MEDIA_ENTRY_IDS,
@@ -319,5 +320,94 @@ describe('fake-madek-api api-v2 media-files 500 (FAKE_MADEK_MEDIA_FILES_STATUS)'
       'application/json'
     );
     assert.equal(v2Stream.status, 200);
+  });
+});
+
+describe('fake-madek-api truncated data-stream then Range 206', () => {
+  let child;
+  let truncBase;
+
+  before(async () => {
+    const port = 22191 + Math.floor(Math.random() * 1000);
+    truncBase = `http://127.0.0.1:${port}`;
+    child = spawn(process.execPath, [serverPath], {
+      env: {
+        ...process.env,
+        FAKE_MADEK_API_PORT: String(port),
+        FAKE_MADEK_API_TOKEN: TOKEN,
+        FAKE_MADEK_TRUNCATE_DATA_STREAM: '1',
+        FAKE_MADEK_TRUNCATE_AFTER_BYTES: '10',
+      },
+      stdio: 'ignore',
+    });
+    await waitFor(`${truncBase}/api-v2/_export-stubs-ready`, {
+      Accept: 'application/json',
+      Authorization: `token ${TOKEN}`,
+    });
+  });
+
+  after(() => {
+    if (child && !child.killed) child.kill('SIGTERM');
+  });
+
+  function getStream(pathname, extraHeaders = {}) {
+    return new Promise((resolve, reject) => {
+      const req = http.get(
+        `${truncBase}${pathname}`,
+        {
+          headers: {
+            Accept: 'application/octet-stream',
+            Authorization: `token ${TOKEN}`,
+            ...extraHeaders,
+          },
+        },
+        (res) => {
+          const chunks = [];
+          const finish = (error) => {
+            resolve({
+              status: res.statusCode,
+              headers: res.headers,
+              body: Buffer.concat(chunks),
+              error: error || null,
+            });
+          };
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => finish(null));
+          res.on('error', (err) => finish(err));
+          res.on('aborted', () => finish(new Error('aborted')));
+        }
+      );
+      req.on('error', reject);
+    });
+  }
+
+  async function assertTruncateThenRange(pathname) {
+    const first = await getStream(pathname);
+    assert.equal(first.status, 200);
+    assert.equal(Number(first.headers['content-length']), FAKE_MEDIA_FILE_BYTES.length);
+    assert.ok(
+      first.body.length < FAKE_MEDIA_FILE_BYTES.length,
+      `first body should be truncated, got ${first.body.length}`
+    );
+    assert.deepEqual(first.body, FAKE_MEDIA_FILE_BYTES.subarray(0, first.body.length));
+
+    const range = await getStream(pathname, {
+      Range: `bytes=${first.body.length}-`,
+    });
+    assert.equal(range.status, 206);
+    assert.equal(
+      range.headers['content-range'],
+      `bytes ${first.body.length}-${FAKE_MEDIA_FILE_BYTES.length - 1}/${FAKE_MEDIA_FILE_BYTES.length}`
+    );
+    const joined = Buffer.concat([first.body, range.body]);
+    assert.deepEqual(joined, FAKE_MEDIA_FILE_BYTES);
+  }
+
+  it('closes the first /api data-stream early and serves the rest as 206', async () => {
+    await assertTruncateThenRange(`/api/media-files/${FAKE_MEDIA_FILE_ID}/data-stream/`);
+  });
+
+  it('closes the first /api-v2 data-stream early and serves the rest as 206', async () => {
+    await assertTruncateThenRange(`/api-v2/media-files/${FAKE_MEDIA_FILE_ID}/data-stream/`);
   });
 });

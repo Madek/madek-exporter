@@ -1,0 +1,459 @@
+#!/usr/bin/env bash
+# Unpack the local OS/arch Madek-Exporter zip. Playwright launches the packaged
+# app and drives the UI; results land under tmp/artefact-tests/.
+set -euo pipefail
+
+ROOT="$(cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+cd "$ROOT"
+
+log() {
+  echo "[test-artefact-run] $*" >&2
+}
+
+run_node() {
+  "${ROOT}/bin/with-mise" node "$@"
+}
+
+# Load repo-root .env without printing values. Existing env wins.
+load_dotenv() {
+  local file="${ROOT}/.env"
+  [[ -f "$file" ]] || return 0
+  local line key value
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    if [[ "$line" == export\ * ]]; then
+      line="${line#export }"
+      line="${line#"${line%%[![:space:]]*}"}"
+    fi
+    [[ "$line" == *=* ]] || continue
+    key="${line%%=*}"
+    value="${line#*=}"
+    key="${key%"${key##*[![:space:]]}"}"
+    key="${key#"${key%%[![:space:]]*}"}"
+    [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    if [[ "${!key+x}" == x ]]; then
+      continue
+    fi
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+    if [[ "$value" == \"*\" && "$value" == *\" ]]; then
+      value="${value:1:${#value}-2}"
+    elif [[ "$value" == \'*\' && "$value" == *\' ]]; then
+      value="${value:1:${#value}-2}"
+    fi
+    export "$key=$value"
+  done < "$file"
+}
+
+load_dotenv
+
+if [[ "$(uname -s)" == "Linux" && -z "${DISPLAY:-}" && -z "${ARTEFACT_XVFB:-}" ]]; then
+  if command -v xvfb-run >/dev/null 2>&1; then
+    log "no DISPLAY; re-exec under xvfb-run"
+    export ARTEFACT_XVFB=1
+    exec xvfb-run -a "$0" "$@"
+  fi
+  log "WARN: no DISPLAY and xvfb-run not found; Electron may fail to start"
+fi
+
+if [[ -z "${MADEK_URL:-}" || -z "${MADEK_TOKEN:-}" ]]; then
+  log "ERROR: MADEK_URL and MADEK_TOKEN are required (copy .env.example to .env)"
+  exit 1
+fi
+
+uname_s="$(uname -s)"
+uname_m="$(uname -m)"
+os_name="$uname_s"
+arch_name="$uname_m"
+case "$uname_s" in
+  Darwin) os_name="Darwin" ;;
+  Linux) os_name="Linux" ;;
+  MINGW*|MSYS*|CYGWIN*|Windows_NT) os_name="Windows" ;;
+esac
+
+# Local zip names + build scripts. Linux local builds write the portable zips
+# (bin/build-linux-zip / bin/build-linux-arm64-zip), not the CI deb release zips.
+zip_name=""
+build_script=""
+case "$os_name" in
+  Darwin)
+    if [[ "$uname_m" == "arm64" ]]; then
+      zip_name="Madek-Exporter_Mac-OS-ARM64.zip"
+      build_script="${ROOT}/bin/build-mac-os-arm64-zip"
+    else
+      zip_name="Madek-Exporter_Mac-OS-x64.zip"
+      build_script="${ROOT}/bin/build-mac-zip"
+    fi
+    ;;
+  Linux)
+    if [[ "$uname_m" == "aarch64" || "$uname_m" == "arm64" ]]; then
+      zip_name="Madek-Exporter_Linux-ARM64-portable.zip"
+      build_script="${ROOT}/bin/build-linux-arm64-zip"
+    else
+      zip_name="Madek-Exporter_Linux-x64-portable.zip"
+      build_script="${ROOT}/bin/build-linux-zip"
+    fi
+    ;;
+  Windows)
+    zip_name="Madek-Exporter_Windows.zip"
+    build_script="${ROOT}/bin/build-win-zip"
+    ;;
+  *)
+    log "ERROR: unsupported OS ${uname_s}"
+    exit 1
+    ;;
+esac
+
+resolve_explicit_zip() {
+  if [[ -f "$MADEK_ARTEFACT_ZIP" ]]; then
+    printf '%s\n' "$MADEK_ARTEFACT_ZIP"
+    return 0
+  fi
+  if [[ -f "${ROOT}/${MADEK_ARTEFACT_ZIP}" ]]; then
+    printf '%s\n' "${ROOT}/${MADEK_ARTEFACT_ZIP}"
+    return 0
+  fi
+  log "ERROR: MADEK_ARTEFACT_ZIP not found: ${MADEK_ARTEFACT_ZIP}"
+  exit 1
+}
+
+ZIP_PATH=""
+if [[ -n "${MADEK_ARTEFACT_ZIP:-}" ]]; then
+  ZIP_PATH="$(resolve_explicit_zip)"
+else
+  ZIP_PATH="${ROOT}/target/dist/${zip_name}"
+  if [[ ! -f "$ZIP_PATH" ]]; then
+    log "local zip missing: ${ZIP_PATH}"
+    log "building with ${build_script}"
+    "${ROOT}/bin/with-mise" "$build_script"
+    if [[ ! -f "$ZIP_PATH" ]]; then
+      log "ERROR: ${zip_name} not found in target/dist/ after local build"
+      exit 1
+    fi
+  fi
+fi
+ZIP_PATH="$(cd -- "$(dirname "$ZIP_PATH")" && pwd -P)/$(basename "$ZIP_PATH")"
+
+RUN_ID="$(date -u +%Y%m%d-%H%M%S)-$$"
+STARTED_AT="$(run_node -e 'process.stdout.write(new Date().toISOString())')"
+RUN_DIR="${ROOT}/tmp/artefact-tests/${RUN_ID}"
+APP_DIR="${RUN_DIR}/app"
+USER_DATA_DIR="${RUN_DIR}/user-data"
+LOG_FILE="${RUN_DIR}/electron.log"
+mkdir -p "$APP_DIR" "$USER_DATA_DIR"
+: > "$LOG_FILE"
+
+log "run ${RUN_ID}"
+log "zip ${ZIP_PATH}"
+
+unzip_to() {
+  local zip="$1"
+  local dest="$2"
+  if [[ "$os_name" == "Darwin" ]] && command -v ditto >/dev/null 2>&1; then
+    ditto -x -k "$zip" "$dest"
+  elif command -v unzip >/dev/null 2>&1; then
+    unzip -q -o "$zip" -d "$dest"
+  else
+    log "ERROR: need ditto or unzip to unpack ${zip}"
+    exit 1
+  fi
+}
+
+extract_linux_deb() {
+  local deb="$1"
+  local dest="$2"
+  mkdir -p "$dest"
+  if command -v dpkg-deb >/dev/null 2>&1; then
+    dpkg-deb -x "$deb" "$dest"
+    return 0
+  fi
+  log "dpkg-deb not found; extracting .deb data tarball"
+  local tmp
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/madek-deb.XXXXXX")"
+  (
+    cd "$tmp"
+    ar x "$deb"
+    local data=""
+    for f in data.tar.xz data.tar.gz data.tar.zst data.tar.bz2 data.tar; do
+      if [[ -f "$f" ]]; then
+        data="$f"
+        break
+      fi
+    done
+    if [[ -z "$data" ]]; then
+      log "ERROR: no data.tar* inside ${deb}"
+      exit 1
+    fi
+    tar -xf "$data" -C "$dest"
+  )
+  rm -rf "$tmp"
+}
+
+# First match without pipefail/SIGPIPE from `head`.
+find_one() {
+  local result=""
+  local p
+  while IFS= read -r -d '' p; do
+    result="$p"
+    break
+  done < <(find "$@" -print0 2>/dev/null)
+  printf '%s\n' "$result"
+}
+
+APP_BIN=""
+APP_VERSION=""
+
+if [[ "$os_name" == "Linux" ]]; then
+  unzip_to "$ZIP_PATH" "$APP_DIR"
+  deb_path="$(find_one "$APP_DIR" -name '*.deb' -type f)"
+  if [[ -n "$deb_path" ]]; then
+    log "extracting $(basename "$deb_path") with dpkg-deb -x (no apt install)"
+    extract_linux_deb "$deb_path" "${APP_DIR}/deb-root"
+  fi
+  # Prefer the extracted /opt tree. The usr/bin wrapper hardcodes /opt and is
+  # unusable after a local dpkg-deb -x.
+  APP_BIN="$(find_one "$APP_DIR" -type f -path '*/opt/madek-exporter/madek-exporter')"
+  if [[ -z "$APP_BIN" ]]; then
+    APP_BIN="$(find_one "$APP_DIR" -type f -name 'madek-exporter')"
+  fi
+  if [[ -z "$APP_BIN" ]]; then
+    log "ERROR: packaged Linux binary not found after extract"
+    find "$APP_DIR" -maxdepth 4 -print >&2 || true
+    exit 1
+  fi
+  chmod +x "$APP_BIN" || true
+  bin_sib="$(dirname "$APP_BIN")/madek-exporter.bin"
+  [[ -f "$bin_sib" ]] && chmod +x "$bin_sib" || true
+elif [[ "$os_name" == "Darwin" ]]; then
+  unzip_to "$ZIP_PATH" "$APP_DIR"
+  qscript="$(find_one "$APP_DIR" -name 'remove-quarantine-lock.sh' -type f)"
+  if [[ -n "$qscript" ]]; then
+    log "running remove-quarantine-lock.sh"
+    chmod +x "$qscript" || true
+    (cd -- "$(dirname "$qscript")" && bash ./remove-quarantine-lock.sh) >>"$LOG_FILE" 2>&1 || {
+      log "ERROR: remove-quarantine-lock.sh failed"
+      exit 1
+    }
+  fi
+  APP_BIN="$(find_one "$APP_DIR" -type f -path '*/madek-exporter.app/Contents/MacOS/madek-exporter')"
+  if [[ -z "$APP_BIN" ]]; then
+    log "ERROR: packaged macOS binary not found after unzip"
+    exit 1
+  fi
+  chmod +x "$APP_BIN" || true
+else
+  unzip_to "$ZIP_PATH" "$APP_DIR"
+  APP_BIN="$(find_one "$APP_DIR" -type f -iname 'madek-exporter.exe')"
+  if [[ -z "$APP_BIN" ]]; then
+    log "ERROR: packaged Windows binary not found after unzip"
+    exit 1
+  fi
+fi
+
+info_yml="$(find_one "$APP_DIR" -name 'info.yml' -type f)"
+if [[ -n "$info_yml" ]]; then
+  APP_VERSION="$(
+    awk '
+      $1 == "versions:" { in_versions=1; next }
+      in_versions && $1 == "app:" { print $2; exit }
+      in_versions && $1 ~ /^[A-Za-z]/ && $1 != "app:" { in_versions=0 }
+    ' "$info_yml"
+  )"
+fi
+JVM_PORT="$(run_node -e "const s=require('net').createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})")"
+JVM_PASSWORD="${MADEK_JVM_PASSWORD:-$(run_node -e "process.stdout.write(require('crypto').randomUUID())")}"
+
+APP_PID=""
+DRIVER_PID=""
+KEEP_APP=0
+INTERRUPTED=0
+on_signal() {
+  if [[ "$INTERRUPTED" -ge 1 ]]; then
+    INTERRUPTED=2
+  else
+    INTERRUPTED=1
+  fi
+}
+# Append the app log to electron.log with secrets redacted. electron.log and
+# the app's own logs (including rotated copies) are then rewritten in place
+# only when the app and driver have exited ($1 = 1): live writers append and
+# rotate, so rewriting their files would drop lines or clobber the replacement.
+append_app_log() {
+  local rewrite_app_logs="${1:-1}"
+  local app_log="${USER_DATA_DIR}/logs/app.log"
+  if [[ -f "$app_log" ]]; then
+    echo "----- user-data logs/app.log -----" >>"$LOG_FILE" 2>/dev/null || true
+    run_node "${ROOT}/tests/artefact/redact-log.mjs" "$app_log" "$LOG_FILE" >/dev/null 2>&1 || true
+  fi
+  # While the app and driver are alive both keep appending (already redacted
+  # at write time); rewriting electron.log or app logs now would drop lines.
+  [[ "$rewrite_app_logs" == "1" ]] || return 0
+  run_node "${ROOT}/tests/artefact/redact-log.mjs" "$LOG_FILE" >/dev/null 2>&1 || true
+  local f
+  for f in "${USER_DATA_DIR}"/logs/*; do
+    [[ -f "$f" ]] && run_node "${ROOT}/tests/artefact/redact-log.mjs" "$f" >/dev/null 2>&1 || true
+  done
+}
+cleanup() {
+  local status=$?
+  if [[ "$KEEP_APP" -eq 1 ]]; then
+    append_app_log 0
+    return "$status"
+  fi
+  if [[ -n "${JVM_PORT:-}" ]]; then
+    curl -sS --max-time 5 -o /dev/null -X POST \
+      -H "Authorization: Basic $(printf 'e2e:%s' "$JVM_PASSWORD" | base64 | tr -d '\n')" \
+      "http://127.0.0.1:${JVM_PORT}/shutdown" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "${DRIVER_PID}" ]] && kill -0 "$DRIVER_PID" >/dev/null 2>&1; then
+    kill "$DRIVER_PID" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "${APP_PID}" ]]; then
+    sleep 1
+    if kill -0 "$APP_PID" >/dev/null 2>&1; then
+      kill "$APP_PID" >/dev/null 2>&1 || true
+      sleep 1
+    fi
+    if kill -0 "$APP_PID" >/dev/null 2>&1; then
+      kill -9 "$APP_PID" >/dev/null 2>&1 || true
+    fi
+    # Reap leftover JVM children of this app only.
+    if command -v pgrep >/dev/null 2>&1; then
+      local child
+      for child in $(pgrep -P "$APP_PID" 2>/dev/null || true); do
+        kill "$child" >/dev/null 2>&1 || true
+      done
+    fi
+  fi
+  append_app_log
+  return "$status"
+}
+trap on_signal INT TERM
+trap cleanup EXIT
+
+export MADEK_E2E=1
+export MADEK_JVM_PORT="$JVM_PORT"
+export MADEK_JVM_PASSWORD="$JVM_PASSWORD"
+export MADEK_USER_DATA_DIR="$USER_DATA_DIR"
+export MADEK_EXPORTER_FOREGROUND=1
+if [[ "$os_name" == "Linux" ]]; then
+  export MADEK_ELECTRON_NO_SANDBOX=1
+fi
+
+export ARTEFACT_RUN_DIR="$RUN_DIR"
+export ARTEFACT_RUN_ID="$RUN_ID"
+export ARTEFACT_STARTED_AT="$STARTED_AT"
+export ARTEFACT_ZIP="$ZIP_PATH"
+export ARTEFACT_OS="$os_name"
+export ARTEFACT_ARCH="$arch_name"
+export ARTEFACT_APP_BIN="$APP_BIN"
+export ARTEFACT_ELECTRON_LOG="$LOG_FILE"
+if [[ -n "$APP_VERSION" ]]; then
+  export ARTEFACT_APP_VERSION="$APP_VERSION"
+fi
+
+log "Playwright driver tests/artefact/run.mjs (JVM port ${JVM_PORT})"
+set +e
+# New session: Ctrl+C hits this script, not Electron, so a pause can keep the app.
+perl -MPOSIX=setsid -e 'setsid() or die "setsid: $!"; exec @ARGV or die "exec: $!"' -- \
+  "${ROOT}/bin/with-mise" node "${ROOT}/tests/artefact/run.mjs" &
+DRIVER_PID=$!
+capture_status=1
+status_file="${RUN_DIR}/capture-status"
+pause_file="${RUN_DIR}/pause-capture"
+pause_wait_deadline=0
+while [[ ! -f "$status_file" ]]; do
+  if [[ "$INTERRUPTED" -ge 1 ]]; then
+    printf '1\n' >"$pause_file"
+    if [[ -n "${DRIVER_PID}" ]]; then
+      kill -USR1 "$DRIVER_PID" >/dev/null 2>&1 || true
+    fi
+    if [[ "$pause_wait_deadline" -eq 0 ]]; then
+      log "interrupted; pausing capture"
+      pause_wait_deadline=$((SECONDS + 20))
+    fi
+    if [[ "$INTERRUPTED" -ge 2 || "$SECONDS" -ge "$pause_wait_deadline" ]]; then
+      log "pause wait ended; analyzing captured files"
+      break
+    fi
+  fi
+  if ! kill -0 "$DRIVER_PID" >/dev/null 2>&1; then
+    wait "$DRIVER_PID"
+    capture_status=$?
+    break
+  fi
+  sleep 0.2
+done
+if [[ -f "$status_file" ]]; then
+  capture_status="$(tr -d '[:space:]' < "$status_file")"
+  [[ "$capture_status" =~ ^[0-9]+$ ]] || capture_status=1
+elif [[ "$INTERRUPTED" -ge 1 ]]; then
+  capture_status=1
+fi
+set -e
+
+echo >&2
+if [[ -d "$RUN_DIR" ]]; then
+  set +e
+  # Analyze still writes summary.txt; the run prints that summary last.
+  "${ROOT}/bin/test-artefact-analyze" "$RUN_DIR" >/dev/null
+  analyze_status=$?
+  set -e
+else
+  log "ERROR: run directory missing after capture: ${RUN_DIR}"
+  analyze_status=1
+fi
+
+print_summary() {
+  if [[ -f "${RUN_DIR}/summary.txt" ]]; then
+    echo >&2
+    cat "${RUN_DIR}/summary.txt" >&2
+  fi
+}
+
+if [[ "$capture_status" -eq 0 && "$analyze_status" -eq 0 && "$INTERRUPTED" -eq 0 ]]; then
+  printf 'close\n' >"${RUN_DIR}/close-app"
+  set +e
+  wait "$DRIVER_PID"
+  set -e
+  echo "$RUN_DIR"
+  log "OK ${RUN_DIR}"
+  print_summary
+  exit 0
+fi
+
+KEEP_APP=1
+printf 'keep\n' >"${RUN_DIR}/keep-app"
+# xvfb-run must remain alive while the retained app uses its display.
+if [[ -n "${DRIVER_PID}" && "${ARTEFACT_XVFB:-}" != 1 ]]; then
+  disown "$DRIVER_PID" 2>/dev/null || true
+fi
+echo "$RUN_DIR"
+if kill -0 "${DRIVER_PID}" >/dev/null 2>&1; then
+  log "paused; left packaged app open for inspection; JVM 127.0.0.1:${JVM_PORT}"
+  log "user-data ${USER_DATA_DIR}"
+else
+  log "capture driver already exited; packaged app may already be stopped"
+fi
+if [[ "$INTERRUPTED" -ge 1 ]]; then
+  log "capture paused with status ${capture_status}"
+elif [[ "$capture_status" -ne 0 ]]; then
+  log "capture failed with status ${capture_status}"
+else
+  log "FAIL ${RUN_DIR}"
+fi
+print_summary
+if [[ "${ARTEFACT_XVFB:-}" == 1 ]] && kill -0 "$DRIVER_PID" >/dev/null 2>&1; then
+  log "keeping Xvfb display ${DISPLAY} alive until the app closes (XAUTHORITY=${XAUTHORITY:-})"
+  while kill -0 "$DRIVER_PID" >/dev/null 2>&1; do
+    wait "$DRIVER_PID" 2>/dev/null || true
+  done
+fi
+if [[ "$INTERRUPTED" -ge 1 ]]; then
+  exit 130
+fi
+if [[ "$capture_status" -ne 0 ]]; then
+  exit "$capture_status"
+fi
+exit "$analyze_status"

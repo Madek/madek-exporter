@@ -138,10 +138,20 @@ test.describe('export endpoints by API mode', () => {
     await expect(page.getByRole('heading', { name: /Download \/ Export Finished/i })).toBeVisible({
       timeout: 90_000,
     });
+    await expect(page.locator('.download-stop-timer')).toContainText(/Stop time/);
+    await expect(page.locator('.download-stop-timer')).toContainText(
+      /api:\s*\d{2}:\d{2}\.\d{2}\s*sec/
+    );
 
     const paths = await fakeRequestPaths();
     expectPathsForApi(paths, 'api', 'export api');
     expect(fs.existsSync(path.join(targetDir, fakeMediaEntryId, 'meta-data.json'))).toBe(true);
+
+    await page.getByRole('navigation').getByRole('link', { name: /^Connection$/i }).click();
+    await setExportApiMode(page, 'both');
+    await exportNavItem(page).getByRole('link').click();
+    await expect(page.locator('.download-stop-timer')).toContainText(/api:\s*\d/);
+    await expect(page.locator('.download-stop-timer')).not.toContainText('api-v2:');
   });
 
   test('export api-v2 hits /api-v2 only', async ({ page }) => {
@@ -169,6 +179,10 @@ test.describe('export endpoints by API mode', () => {
     await expect(page.getByRole('heading', { name: /Download \/ Export Finished/i })).toBeVisible({
       timeout: 90_000,
     });
+    await expect(page.locator('.download-stop-timer')).toContainText(/Stop time/);
+    await expect(page.locator('.download-stop-timer')).toContainText(
+      /api-v2:\s*\d{2}:\d{2}\.\d{2}\s*sec/
+    );
 
     const paths = await fakeRequestPaths();
     expectPathsForApi(paths, 'api-v2', 'export api-v2');
@@ -201,6 +215,16 @@ test.describe('export endpoints by API mode', () => {
     await expect(page.getByRole('heading', { name: /Download \/ Export Finished/i })).toBeVisible({
       timeout: 90_000,
     });
+    await expect(page.locator('.download-stop-timer')).toContainText(/Stop time/);
+    await expect(page.locator('.download-stop-timer')).toContainText(
+      /Stop time\s+\d{2}:\d{2}\.\d{2}\s*sec/
+    );
+    await expect(page.locator('.download-stop-timer')).toContainText(
+      /api:\s*\d{2}:\d{2}\.\d{2}\s*sec/
+    );
+    await expect(page.locator('.download-stop-timer')).toContainText(
+      /api-v2:\s*\d{2}:\d{2}\.\d{2}\s*sec/
+    );
 
     const paths = await fakeRequestPaths();
     expectPathsForApi(paths, 'both', 'export both');
@@ -212,5 +236,11 @@ test.describe('export endpoints by API mode', () => {
     expect(fs.existsSync(path.join(targetDir, 'api-v2', fakeMediaEntryId, 'meta-data.json'))).toBe(
       true
     );
+
+    await page.getByRole('navigation').getByRole('link', { name: /^Connection$/i }).click();
+    await setExportApiMode(page, 'api-v2');
+    await exportNavItem(page).getByRole('link').click();
+    await expect(page.locator('.download-stop-timer')).toContainText(/api:\s*\d/);
+    await expect(page.locator('.download-stop-timer')).toContainText(/api-v2:\s*\d/);
   });
 });

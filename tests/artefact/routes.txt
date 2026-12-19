@@ -1,0 +1,32 @@
+# Live Madek entity URLs or paths for artefact tests. One per line.
+# Formats:
+#   /entries/…
+#   /sets/…
+#   speaking URLs (path or full https://…)
+#   full https://…
+# Blank lines and # comments are ignored.
+#
+# Optional export options after the URL (override .env defaults):
+#   recursive=1|0
+#   media-files=1|0
+#   skip-files=1|0
+#   prefix=madek_core:title
+#   prefix=none
+# Example:
+#   /sets/<speaking-id> recursive=1 media-files=1 prefix=madek_core:title
+#
+# Uncomment and replace with entities you can access on MADEK_URL:
+
+# /entries/<uuid>
+# /sets/<uuid>
+# /entries/<speaking-id>
+# /sets/<speaking-id>
+# https://staging.madek.zhdk.ch/entries/<uuid>
+# https://staging.madek.zhdk.ch/sets/<speaking-id>
+
+#/sets/film_minormaterial_2025
+#/entries/84a381dc-8566-4a1d-8cf5-418d7cb4ec33
+#/entries/katalog_viper_basel_2003
+#/entries/2ad435f6-4471-413a-9410-d1c858e9d445
+/sets/festivalarchive_viper_experimental
+#/sets/8f29f690-da5f-491d-9b43-d9cefa70c759

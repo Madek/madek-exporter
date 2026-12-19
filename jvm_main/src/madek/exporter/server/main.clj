@@ -42,6 +42,12 @@
            "-------------------------------------------------------------------"])]
        flatten (string/join \newline)))
 
+(defn printable-options
+  "Options safe for stdout/logs: the Basic-auth password must never be printed
+  (Electron persists the JVM output in app.log)."
+  [options]
+  (dissoc options :password))
+
 (defn main [global-opts args]
   (logbug.thrown/reset-ns-filter-regex #".*madek.*")
   (catcher/snatch
@@ -51,8 +57,8 @@
    (let [{:keys [options arguments errors summary]}
          (parse-opts args cli-options)]
      (cond
-       (:help options) (exit 0 (usage summary {:options options})))
-     (println (usage summary {:options options}))
+       (:help options) (exit 0 (usage summary {:options (printable-options options)})))
+     (println (usage summary {:options (printable-options options)}))
      (let [{target-dir :download-dir madek-url :madek-url} options]
        (state/initialize
         {:jvm-main-options (dissoc options :password)

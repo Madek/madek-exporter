@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Offline ClojureScript tests for the Electron main process (run under node).
+set -euo pipefail
+
+ROOT="$(cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+LEIN="${LEIN:-${ROOT}/bin/lein}"
+cd "$ROOT"
+
+OUT="tmp/electron-main-test"
+rm -rf "$OUT"
+mkdir -p "$OUT"
+CP="$($LEIN with-profile dev classpath 2>/dev/null | tail -1)"
+"${ROOT}/bin/with-mise" java -cp "electron_main/src/all:electron_main/test:${CP}" clojure.main -m cljs.main \
+  -t node -d "${OUT}/out" -o "${OUT}/main.js" -c madek.app.main.output-redactor-test
+"${ROOT}/bin/with-mise" node "${OUT}/main.js"

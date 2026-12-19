@@ -6,6 +6,7 @@
    [logbug.catcher :as catcher]
    [logbug.debug :as debug :refer [I> I>>]]
    [logbug.thrown :as thrown]
+   [madek.exporter.export.control :as control]
    [madek.exporter.request-log :as request-log]
    [madek.exporter.state :as state]
    [madek.exporter.utils :refer [deep-merge]])
@@ -46,9 +47,13 @@
 
 (defn download [target-dir]
   (let [path (str target-dir File/separator "meta-data_schema.json")
-        schema (meta-data-schema)]
-    (io/make-parents path)
-    (spit path (cheshire/generate-string schema {:pretty true}))))
+        _ (control/ensure-not-cancelled!)
+        schema (meta-data-schema)
+        content (cheshire/generate-string schema {:pretty true})]
+    (control/run-if-current!
+     (fn []
+       (io/make-parents path)
+       (spit path content)))))
 
 ;### Debug ####################################################################
 ;(debug/re-apply-last-argument #'meta-data-schema_unmemoized)

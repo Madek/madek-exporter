@@ -26,6 +26,8 @@
 
 (defonce ^:private seq-no* (atom 0))
 
+(defonce ^:private last-id* (ThreadLocal.))
+
 (defn entries [] @entries*)
 
 (defn clear! [] (reset! entries* []))
@@ -189,7 +191,8 @@
   ([kind method url status start-ns]
    (record! kind method url status start-ns nil))
   ([kind method url status start-ns details]
-   (let [entry (cond-> {:id (swap! seq-no* inc)
+   (let [id (swap! seq-no* inc)
+         entry (cond-> {:id id
                         :kind kind
                         :at (str (Instant/now))
                         :method (string/upper-case (name (or method :get)))
@@ -198,12 +201,48 @@
                         :ms (elapsed-ms start-ns)
                         :thread (.getName (Thread/currentThread))}
                  (seq details) (merge details))]
+     (.set last-id* id)
      (swap! entries*
             (fn [es]
               (let [v (conj es entry)]
                 (if (> (count v) max-entries)
                   (subvec v (- (count v) max-entries))
                   v)))))))
+
+(defn last-request-id
+  "Id of the entry this thread recorded last (nil if none since
+  `forget-last-request-id!`). Requests are synchronous, so the id read right
+  after a call identifies that call's entry even with parallel workers."
+  []
+  (.get last-id*))
+
+(defn forget-last-request-id! []
+  (.remove last-id*))
+
+(defn- content-range-star-total
+  "Total of a `bytes */total` Content-Range (case/whitespace tolerant), or nil."
+  [headers]
+  (when-let [raw (some-> (header-value headers "content-range") str)]
+    (when-let [[_ total] (re-find #"(?i)^\s*bytes\s+\*/(\d+)\s*$" raw)]
+      (Long/parseLong total))))
+
+(defn mark-verified-eof!
+  "Flag the entry `request-id` as an accepted `416 Content-Range: bytes */total`
+  end-of-file answer. Call only after `total` bytes were actually saved to
+  disk; the entry is otherwise indistinguishable from a failed request."
+  [request-id total]
+  (when request-id
+    (swap! entries*
+           (fn [es]
+             (if-let [idx (->> (range (dec (count es)) -1 -1)
+                               (filter #(= request-id (:id (nth es %))))
+                               first)]
+               (let [e (nth es idx)]
+                 (if (and (= 416 (:status e))
+                          (= total (content-range-star-total (:headers e))))
+                   (assoc-in es [idx :verified-eof] true)
+                   es))
+               es)))))
 
 (defn- request-url [req]
   (or (:url req)

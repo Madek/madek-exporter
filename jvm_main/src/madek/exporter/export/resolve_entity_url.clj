@@ -1,10 +1,10 @@
 (ns madek.exporter.export.resolve-entity-url
   "Resolve Madek speaking/custom URLs to permanent UUID URLs.
 
-  MediaEntry pages expose `<meta property=\"og:url\">` (Open Graph is
-  entry-only in Madek). Collection/set pages do not — for sets we prefer the
-  Madek API (`custom_urls` / `/api/collections/:slug`) and fall back to
-  CollectionShow React props in the HTML."
+  Speaking URLs are resolved with the Madek API (`custom_urls` /
+  `/api/media-entries|collections/:slug`) using the connection token or
+  login. HTML is a fallback: MediaEntry `og:url` and CollectionShow /
+  MediaEntryShow React props."
   (:require
    [cheshire.core :as cheshire]
    [clojure.string :as string]
@@ -12,7 +12,8 @@
    [madek.exporter.state :as state]
    [madek.exporter.utils :as utils :refer [presence]])
   (:import
-   [java.net URI]))
+   [java.io IOException InterruptedIOException]
+   [java.net SocketTimeoutException URI]))
 
 (def ^:private uuid-re
   #"[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
@@ -272,7 +273,7 @@
                    :status status
                    :cloudflare true})))
 
-;;; API resolve (preferred for sets) ##########################################
+;;; API resolve (preferred for speaking URLs) #################################
 
 (defn- uuid-from-custom-url-row [row entity-type]
   (when (map? row)
@@ -340,22 +341,6 @@
           :else
           nil)))))
 
-(defn- resolve-uuid-via-api
-  "API lookup; Cloudflare on one endpoint falls through to the next."
-  [slug entity-type]
-  (let [cf-status (atom nil)
-        try-one (fn [f]
-                  (try
-                    (f)
-                    (catch clojure.lang.ExceptionInfo e
-                      (if (:cloudflare (ex-data e))
-                        (do (reset! cf-status (:status (ex-data e))) nil)
-                        (throw e)))))]
-    (or (try-one #(resolve-via-api-v2-custom-url slug entity-type))
-        (try-one #(resolve-via-api-entity slug entity-type))
-        (when-let [st @cf-status]
-          (throw-cloudflare! st)))))
-
 ;;; HTML fallback #############################################################
 
 (defn- fetch-html [url]
@@ -407,24 +392,48 @@
   [url entity-type]
   (extract-entity-uuid-from-html (fetch-html url) entity-type))
 
+(defn- interrupt-io?
+  "True for thread interrupts. Socket timeouts are recoverable I/O."
+  [e]
+  (cond
+    (nil? e) false
+    (instance? InterruptedException e) true
+    (instance? SocketTimeoutException e) false
+    (instance? InterruptedIOException e) true
+    :else (recur (.getCause e))))
+
 (defn- try-resolve-step
-  "Run `f`; on Cloudflare return {:cloudflare status}, else {:uuid s} or nil."
+  "Run `f`; on Cloudflare return {:cloudflare status}, else {:uuid s} or nil.
+  Recoverable I/O failures (including socket timeouts) fall through to the next
+  candidate. Real interrupts are rethrown."
   [f]
   (try
     (when-let [uuid (f)]
       {:uuid uuid})
+    (catch InterruptedException e
+      (throw e))
     (catch clojure.lang.ExceptionInfo e
-      (if (:cloudflare (ex-data e))
-        {:cloudflare (:status (ex-data e))}
-        (throw e)))))
+      (let [data (ex-data e)]
+        (cond
+          (:cloudflare data)
+          {:cloudflare (:status data)}
+
+          (= :resolve-entity-url-failed (:type data))
+          nil
+
+          :else
+          (throw e))))
+    (catch IOException e
+      (if (interrupt-io? e)
+        (throw e)
+        nil))))
 
 (defn resolve-url
   "Resolve a Madek set/entry URL to its permanent UUID form.
 
   - UUID URLs are returned as-is.
-  - Speaking entry URLs: prefer HTML `og:url`, then Madek API.
-  - Speaking set URLs: prefer Madek API (no Open Graph on collections),
-    then CollectionShow React props from HTML."
+  - Speaking URLs: prefer Madek API (`custom_urls`, then entity slug),
+    then HTML (`og:url` / React show props)."
   [url]
   (let [url (some-> url str string/trim presence)]
     (when-not url
@@ -444,11 +453,9 @@
          :entity-type entity-type
          :speaking false}
         (let [html-step #(resolve-uuid-from-html-page url entity-type)
-              api-step #(resolve-uuid-via-api entity-id entity-type)
-              ;; Sets: API first (no og:url). Entries: HTML og:url first.
-              steps (if (= entity-type :set)
-                      [api-step html-step]
-                      [html-step api-step])
+              v2-step #(resolve-via-api-v2-custom-url entity-id entity-type)
+              v1-step #(resolve-via-api-entity entity-id entity-type)
+              steps [v2-step v1-step html-step]
               outcome (reduce
                        (fn [acc step]
                          (if (:uuid acc)
@@ -469,7 +476,7 @@
               (throw (ex-info
                       (if (= entity-type :set)
                         "Could not resolve speaking set URL to a UUID via API or HTML"
-                        "Could not resolve speaking URL to a UUID from og:url or API")
+                        "Could not resolve speaking URL to a UUID via API or HTML")
                       {:type :resolve-entity-url-failed}))))
           (let [uuid-base (or (connection-base-url) base)
                 uuid-url (build-uuid-url uuid-base entity-segment uuid)]

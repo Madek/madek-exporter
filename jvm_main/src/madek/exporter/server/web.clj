@@ -223,6 +223,10 @@
                (assoc-in [:download :download-finished] false)
                (assoc-in [:download :download-cancelled] false)
                (assoc-in [:download :cancel-requested] false)
+               (assoc-in [:download :download-started-at] nil)
+               (assoc-in [:download :download-finished-at] nil)
+               (assoc-in [:download :download-seconds] nil)
+               (assoc-in [:download :api-timings] {})
                (assoc-in [:download :step2-completed] false)
                (assoc-in [:download :recursive] false)
                (assoc-in [:download :skip_media_files] false)
@@ -309,6 +313,12 @@
 
 (defonce download-future (atom nil))
 
+(defonce ^{:private true
+           :doc "Serializes stop/start so a stale schema completion cannot replace a newer
+  download future between generation check and installation."}
+  download-lifecycle-lock
+  control/lifecycle-lock)
+
 (def ^:private download-stop-await-ms 5000)
 
 (defn- download-cancelled? []
@@ -318,60 +328,170 @@
   (state/republish-full-to-all-clients!)
   (state/broadcast-download-logs!))
 
+(defn- now-ms []
+  (System/currentTimeMillis))
+
+(defn- seconds-between [start end]
+  (when (and (number? start) (number? end))
+    (max 0 (quot (- end start) 1000))))
+
+(defn- timing-owned-by?
+  "True when `gen` still owns the current download (or gen is unbound)."
+  [db gen]
+  (or (nil? gen)
+      (= gen (get-in db [:download :download-generation]))))
+
+(defn- start-api-segment! [label gen]
+  (let [now (now-ms)]
+    (swap! state/db
+           (fn [db]
+             (if-not (timing-owned-by? db gen)
+               db
+               (let [timing (or (get-in db [:download :api-timings label]) {})]
+                 (-> db
+                     (assoc-in [:download :api-timings label :ms] (or (:ms timing) 0))
+                     (assoc-in [:download :api-timings label :running] true)
+                     (assoc-in [:download :api-timings label :segment-started-at] now))))))))
+
+(defn- stop-api-segment! [label gen]
+  (let [now (now-ms)]
+    (swap! state/db
+           (fn [db]
+             (if-not (timing-owned-by? db gen)
+               db
+               (let [timing (or (get-in db [:download :api-timings label]) {})
+                     started (:segment-started-at timing)
+                     ms (or (:ms timing) 0)
+                     add (if (and (:running timing) (number? started))
+                           (max 0 (- now started))
+                           0)
+                     total (+ ms add)]
+                 (-> db
+                     (assoc-in [:download :api-timings label :ms] total)
+                     (assoc-in [:download :api-timings label :seconds] (quot total 1000))
+                     (assoc-in [:download :api-timings label :running] false)
+                     (assoc-in [:download :api-timings label :segment-started-at] nil))))))))
+
+(defn- with-api-timing [label thunk]
+  (let [gen (or control/*download-generation* (control/current-generation))]
+    (start-api-segment! label gen)
+    (try
+      (thunk)
+      (finally
+        (stop-api-segment! label gen)))))
+
+(defn- finish-download-timing! []
+  (let [gen (or control/*download-generation* (control/current-generation))]
+    (doseq [label [:api :api-v2]]
+      (when (get-in @state/db [:download :api-timings label :running])
+        (stop-api-segment! label gen)))
+    (let [now (now-ms)
+          started (get-in @state/db [:download :download-started-at])]
+      (swap! state/db
+             (fn [db]
+               (if-not (timing-owned-by? db gen)
+                 db
+                 (-> db
+                     (assoc-in [:download :download-finished-at] now)
+                     (assoc-in [:download :download-seconds]
+                               (or (seconds-between started now) 0)))))))))
+
 (defn- mark-download-cancelled! []
-  (swap! state/db
-         (fn [db]
-           (deep-merge db
-                       {:download
-                        {:download-finished true
-                         :download-cancelled true
-                         :cancel-requested true}})))
-  (notify-download-ui!))
+  (let [gen (or control/*download-generation* (control/current-generation))
+        updated? (atom false)]
+    (finish-download-timing!)
+    (swap! state/db
+           (fn [db]
+             (if-not (timing-owned-by? db gen)
+               db
+               (do
+                 (reset! updated? true)
+                 (deep-merge db
+                             {:download
+                              {:download-finished true
+                               :download-cancelled true
+                               :cancel-requested true}})))))
+    (when @updated?
+      (notify-download-ui!))))
 
 (defn- mark-download-failed! [e]
-  (swap! state/db
-         (fn [db e]
-           (deep-merge db
-                       {:download
-                        {:download-finished true
-                         :errors {:download-error (str e)}}}))
-         e)
-  (notify-download-ui!))
+  (let [gen (or control/*download-generation* (control/current-generation))
+        updated? (atom false)]
+    (finish-download-timing!)
+    (swap! state/db
+           (fn [db]
+             (if-not (timing-owned-by? db gen)
+               db
+               (do
+                 (reset! updated? true)
+                 (deep-merge db
+                             {:download
+                              {:download-finished true
+                               :errors {:download-error (str e)}}})))))
+    (when @updated?
+      (notify-download-ui!))))
 
 (defn- stop-download-work!
   "Cancel in-flight download work, await a brief shutdown, and recreate the
-  HTTP pool so a restart is not starved by leaked connections."
+  HTTP pool (all under the lifecycle lock) so a restart is not starved by
+  leaked connections. Returns the generation bumped under the lock; callers that mark
+  the cancellation must bind it so a concurrent restart is never adopted."
   []
-  (control/bump-generation!)
-  (swap! state/db assoc-in [:download :cancel-requested] true)
-  (export/abort-parallel-downloads!)
-  (when-let [f @download-future]
-    (when-not (realized? f)
-      (future-cancel f))
-    (try
-      (deref f download-stop-await-ms ::timeout)
-      (catch Exception _))
-    (reset! download-future nil))
-  (utils/reset-http-conn-manager!))
+  (let [gen (locking download-lifecycle-lock
+              (let [gen (control/bump-generation!)]
+                (swap! state/db
+                       (fn [db]
+                         (if (timing-owned-by? db gen)
+                           (assoc-in db [:download :cancel-requested] true)
+                           db)))
+                (export/abort-parallel-downloads!)
+                (when-let [f @download-future]
+                  (when-not (realized? f)
+                    (future-cancel f))
+                  (try
+                    (deref f download-stop-await-ms ::timeout)
+                    (catch Exception _))
+                  (reset! download-future nil))
+                ;; Inside the lock: a concurrent start must not capture the
+                ;; fresh pool and then see it shut down by this older cancel.
+                (utils/reset-http-conn-manager!)
+                gen))]
+    gen))
 
 (defn- reset-download-progress!
   "Hard-clear progress so a restart never reuses stale items/errors.
-  Bumps download-generation so the new run has a fresh token."
+  Bumps download-generation so the new run has a fresh token.
+  Returns the new generation from the same swap (do not re-read afterward)."
   []
   (request-log/clear!)
   (export-meta-data-schema/reset-cache!)
   (export-meta-keys/reset-cache!)
-  (swap! state/db
-         (fn [db]
-           (-> db
-               (update-in [:download :download-generation] (fnil inc 0))
-               (assoc-in [:download :download-started] true)
-               (assoc-in [:download :download-finished] false)
-               (assoc-in [:download :download-cancelled] false)
-               (assoc-in [:download :cancel-requested] false)
-               (assoc-in [:download :errors] nil)
-               (assoc-in [:download :items] {})
-               (assoc-in [:download :data-check] nil)))))
+  (-> (swap! state/db
+             (fn [db]
+               (-> db
+                   (update-in [:download :download-generation] (fnil inc 0))
+                   (assoc-in [:download :download-started] true)
+                   (assoc-in [:download :download-finished] false)
+                   (assoc-in [:download :download-cancelled] false)
+                   (assoc-in [:download :cancel-requested] false)
+                   (assoc-in [:download :download-started-at] (now-ms))
+                   (assoc-in [:download :download-finished-at] nil)
+                   (assoc-in [:download :download-seconds] nil)
+                   (assoc-in [:download :api-timings] {})
+                   (assoc-in [:download :errors] nil)
+                   (assoc-in [:download :items] {})
+                   (assoc-in [:download :data-check] nil))))
+      (get-in [:download :download-generation])))
+
+(defn begin-download-run!
+  "Stop any in-flight work and reset progress as ONE lifecycle transition
+  (the lock is reentrant). A cancel landing between the two steps would
+  otherwise be undone by the reset, letting this older start launch anyway.
+  Returns the generation of the new run."
+  []
+  (locking download-lifecycle-lock
+    (stop-download-work!)
+    (reset-download-progress!)))
 
 (def snatch-dl-exception-params
   {:return-fn (fn [e]
@@ -381,55 +501,64 @@
    :throwable Throwable})
 
 (defn start-download-future [id runs recursive? skip-media-files? prefix-meta-key
-                             http-options]
-  (let [owned (atom nil)
-        still-current? (fn [] (identical? @owned @download-future))
-        gen (control/current-generation)
-        entity-type (-> @state/db :download :entity :type)
-        f (future
-            (binding [control/*download-generation* gen]
-              (catcher/snatch
-               {:return-fn (fn [e]
-                             (when (still-current?)
-                               (if (or (download-cancelled?)
-                                       (= :download-cancelled (:type (ex-data e))))
-                                 (mark-download-cancelled!)
-                                 (mark-download-failed! e))))
-                :throwable Throwable}
-               (doseq [run runs]
-                 (control/ensure-not-cancelled!)
-                 (info "export-run" {:label (:label run)
-                                     :transport (:transport run)
-                                     :target-dir (:target-dir run)
-                                     :entry-point (:entry-point run)})
-                 (binding [api/*export-api-label* (:label run)]
-                   (case (:transport run)
-                     :rest
-                     (let [ctx (export-api-v2/context (:entry-point run) http-options)]
-                       (case entity-type
-                         :collection (export-api-v2/download-set
-                                      ctx id (:target-dir run) recursive?
-                                      skip-media-files? prefix-meta-key)
-                         :media-entry (export-api-v2/download-media-entry
-                                       ctx id (:target-dir run) skip-media-files?
-                                       prefix-meta-key)))
-                     ;; :roa (default)
-                     (case entity-type
-                       :collection (export/download-set
-                                    id (:target-dir run) recursive? skip-media-files?
-                                    prefix-meta-key (:entry-point run) http-options)
-                       :media-entry (export/download-media-entry
-                                     id (:target-dir run) skip-media-files? prefix-meta-key
-                                     (:entry-point run) http-options)))))
-               (when (still-current?)
-                 (if (download-cancelled?)
-                   (mark-download-cancelled!)
-                   (do
-                     (swap! state/db
-                            (fn [db] (assoc-in db [:download :download-finished] true)))
-                     (notify-download-ui!)))))))]
-    (reset! owned f)
-    (reset! download-future f)))
+                             http-options gen]
+  (locking download-lifecycle-lock
+    (when (= gen (control/current-generation))
+      (let [owned (atom nil)
+            still-current? (fn [] (identical? @owned @download-future))
+            entity-type (-> @state/db :download :entity :type)
+            f (future
+                (binding [control/*download-generation* gen]
+                  (catcher/snatch
+                   {:return-fn (fn [e]
+                                 (when (still-current?)
+                                   (if (or (download-cancelled?)
+                                           (= :download-cancelled (:type (ex-data e))))
+                                     (mark-download-cancelled!)
+                                     (mark-download-failed! e))))
+                    :throwable Throwable}
+                   (doseq [run runs]
+                     (control/ensure-not-cancelled!)
+                     (info "export-run" {:label (:label run)
+                                         :transport (:transport run)
+                                         :target-dir (:target-dir run)
+                                         :entry-point (:entry-point run)})
+                     (with-api-timing (:label run)
+                       (fn []
+                         (binding [api/*export-api-label* (:label run)]
+                           (case (:transport run)
+                             :rest
+                             (let [ctx (export-api-v2/context (:entry-point run) http-options)]
+                               (case entity-type
+                                 :collection (export-api-v2/download-set
+                                              ctx id (:target-dir run) recursive?
+                                              skip-media-files? prefix-meta-key)
+                                 :media-entry (export-api-v2/download-media-entry
+                                               ctx id (:target-dir run) skip-media-files?
+                                               prefix-meta-key)))
+                             ;; :roa (default)
+                             (case entity-type
+                               :collection (export/download-set
+                                            id (:target-dir run) recursive? skip-media-files?
+                                            prefix-meta-key (:entry-point run) http-options)
+                               :media-entry (export/download-media-entry
+                                             id (:target-dir run) skip-media-files? prefix-meta-key
+                                             (:entry-point run) http-options)))))))
+                   (when (still-current?)
+                     (if (download-cancelled?)
+                       (mark-download-cancelled!)
+                       (do
+                         (finish-download-timing!)
+                         (let [[previous _] (swap-vals! state/db
+                                                        (fn [db]
+                                                          (if (timing-owned-by? db gen)
+                                                            (assoc-in db [:download :download-finished] true)
+                                                            db)))]
+                           (when (timing-owned-by? previous gen)
+                             (notify-download-ui!)))))))))]
+        (reset! owned f)
+        (reset! download-future f)
+        f))))
 
 (defn- download-meta-data-schema-for-run! [run http-options]
   (case (:transport run)
@@ -438,37 +567,49 @@
     (export/download-meta-data-schema (:target-dir run))))
 
 (defn download [request]
-  (catcher/snatch
-   {:return-fn (fn [e]
-                 (mark-download-failed! e)
-                 {:status 500 :body (client-error-body e)})
-    :throwable Throwable}
-   (stop-download-work!)
-   (reset-download-progress!)
-   (let [id (-> @state/db :download :entity :uuid)
-         target-dir (-> @state/db :download :target-directory)
-         recursive? (-> @state/db :download :recursive not not)
-         skip-media-files? (-> @state/db :download :skip_media_files not not)
-         download-meta-data-schema? true
-         prefix-meta-key (-> @state/db :download :prefix_meta_key presence)
-         base-url (-> @state/db :connection :url)
-         api-mode (api/current-mode)
-         runs (api/export-runs base-url target-dir api-mode)
-         http-options (state/connection-http-options)]
-     (info "download" {:api-mode api-mode
-                       :suggested-url (get-in @state/db [:connection :suggested-url])
-                       :runs (mapv #(select-keys % [:label :transport :target-dir :entry-point])
-                                   runs)})
-     (when download-meta-data-schema?
-       (doseq [run runs]
-         (download-meta-data-schema-for-run! run http-options)))
-     (start-download-future id runs recursive? skip-media-files? prefix-meta-key
-                            http-options))
-   {:status 202}))
+  (let [;; Captured after reset below; return-fn rebinds it so a late schema
+        ;; failure cannot adopt a newer export's generation.
+        gen* (atom nil)]
+    (catcher/snatch
+     {:return-fn (fn [e]
+                   (binding [control/*download-generation* (or @gen*
+                                                              control/*download-generation*)]
+                     (mark-download-failed! e))
+                   {:status 500 :body (client-error-body e)})
+      :throwable Throwable}
+     (let [;; Generation from the reset swap itself — never re-read afterward,
+           ;; or a concurrent restart makes this request adopt the newer token.
+           gen (let [g (begin-download-run!)]
+                 (reset! gen* g)
+                 g)
+           id (-> @state/db :download :entity :uuid)
+           target-dir (-> @state/db :download :target-directory)
+           recursive? (-> @state/db :download :recursive not not)
+           skip-media-files? (-> @state/db :download :skip_media_files not not)
+           download-meta-data-schema? true
+           prefix-meta-key (-> @state/db :download :prefix_meta_key presence)
+           base-url (-> @state/db :connection :url)
+           api-mode (api/current-mode)
+           runs (api/export-runs base-url target-dir api-mode)
+           http-options (state/connection-http-options)]
+       (info "download" {:api-mode api-mode
+                         :suggested-url (get-in @state/db [:connection :suggested-url])
+                         :runs (mapv #(select-keys % [:label :transport :target-dir :entry-point])
+                                     runs)})
+       (binding [control/*download-generation* gen]
+         (when download-meta-data-schema?
+           (doseq [run runs]
+             (with-api-timing (:label run)
+               (fn []
+                 (download-meta-data-schema-for-run! run http-options)))))
+         (start-download-future id runs recursive? skip-media-files? prefix-meta-key
+                                http-options gen)))
+     {:status 202})))
 
 (defn cancel-download [_]
-  (stop-download-work!)
-  (mark-download-cancelled!)
+  (let [gen (stop-download-work!)]
+    (binding [control/*download-generation* gen]
+      (mark-download-cancelled!)))
   {:status 204})
 
 (defn compare-download-data [_]
