@@ -240,7 +240,7 @@
                          (when status (str " (HTTP " status ")"))
                          (when-let [msg (not-empty (error-body (:body response)))]
                            (str ": " msg)))
-                    {:status status :path path}))))
+                    {:status status :path path :headers (:headers response)}))))
 
 (defn- parse-json-body [body]
   (cond
@@ -276,18 +276,24 @@
         (throw e)))))
 
 (defn get-stream!
-  "GET a binary stream. Caller must close `:body` (see `save-http-stream!`)."
-  [base-url path http-opts]
-  (let [url (join-url base-url path)
-        response (request-log/http-get url (merge (or http-opts {})
-                                                  {:as :stream
-                                                   :throw-exceptions false}))]
-    (if (ok-status? (:status response))
-      response
-      (do
-        (when (instance? java.io.InputStream (:body response))
-          (.close ^java.io.InputStream (:body response)))
-        (throw-http! path response)))))
+  "GET a binary stream. Caller must close `:body` (see `save-http-stream!`).
+  `extra-headers` is merged onto the request (used for `Range` resume)."
+  ([base-url path http-opts]
+   (get-stream! base-url path http-opts nil))
+  ([base-url path http-opts extra-headers]
+   (let [url (join-url base-url path)
+         opts (-> (or http-opts {})
+                  (merge {:as :stream
+                          :throw-exceptions false})
+                  (cond-> (seq extra-headers)
+                    (update :headers merge extra-headers)))
+         response (request-log/http-get url opts)]
+     (if (ok-status? (:status response))
+       response
+       (do
+         (when (instance? java.io.InputStream (:body response))
+           (.close ^java.io.InputStream (:body response)))
+         (throw-http! path response))))))
 
 (defn fetch-pages
   [base-url path http-opts query list-keys]

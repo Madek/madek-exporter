@@ -95,21 +95,40 @@
                           summary)
               file-name (utils/safe-export-filename (:filename preview) preview-id)
               preview-path (str previews-dir File/separator file-name)
+              stream-path (api-v2/preview-stream-path preview-id)
               response (api-v2/get-stream! (:base-url ctx)
-                                           (api-v2/preview-stream-path preview-id)
+                                           stream-path
                                            (:http-opts ctx))
               overall (+ 0.80 (* 0.15 (/ (inc idx) preview-n)))]
-          (files/save-http-stream! response preview-path nil)
+          (files/save-http-stream!
+           response preview-path nil
+           (fn [headers]
+             (api-v2/get-stream! (:base-url ctx)
+                                 stream-path
+                                 (:http-opts ctx)
+                                 headers)))
           (progress/set-item-progress! item-id overall
                                        {:progress-label "preview"
                                         :file-progress 1.0}))))))
 
+(defn- as-media-file
+  "v2 `/media-entries/:id/media-files/` is a list (`{:media_files [...]}`).
+  A single media-file document is also accepted."
+  [body]
+  (cond
+    (nil? body) nil
+    (and (map? body) (or (:id body) (:filename body))) body
+    (map? body) (first (api-v2/unwrap-list body [:media_files :data]))
+    (sequential? body) (first body)
+    :else nil))
+
 (defn- download-media-file [ctx target-dir item-id media-entry-id]
   (export/ensure-not-cancelled!)
-  (if-let [media-file (api-v2/try-get-json (:base-url ctx)
-                                           (api-v2/media-file-path media-entry-id)
-                                           (:http-opts ctx)
-                                           nil)]
+  (if-let [media-file (as-media-file
+                       (api-v2/try-get-json (:base-url ctx)
+                                            (api-v2/media-file-path media-entry-id)
+                                            (:http-opts ctx)
+                                            nil))]
     (let [item-id (str item-id)
           media-file-id (str (:id media-file))
           media-files-dir (str target-dir File/separator "media-files")
@@ -117,8 +136,9 @@
           data-path (str media-file-dir File/separator "data.json")
           file-name (utils/safe-export-filename (:filename media-file) media-file-id)
           file-path (str media-file-dir File/separator file-name)
+          stream-path (api-v2/media-file-stream-path media-file-id)
           response (api-v2/get-stream! (:base-url ctx)
-                                       (api-v2/media-file-stream-path media-file-id)
+                                       stream-path
                                        (:http-opts ctx))]
       (io/make-parents data-path)
       (spit data-path (cheshire/generate-string media-file {:pretty true}))
@@ -133,7 +153,12 @@
              (progress/set-item-progress!
               item-id (files/file-overall-progress frac)
               {:progress-label "file"
-               :file-progress (double frac)})))))
+               :file-progress (double frac)}))))
+       (fn [headers]
+         (api-v2/get-stream! (:base-url ctx)
+                             stream-path
+                             (:http-opts ctx)
+                             headers)))
       (progress/set-item-progress! item-id 0.80
                                    {:progress-label "file"
                                     :file-progress 1.0})

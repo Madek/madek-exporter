@@ -216,6 +216,7 @@ test('language: choice survives a reload', async ({ page }) => {
     await page.goto(indexUrl);
     await page.waitForFunction(
       () => document.querySelector('input.url') != null,
+      null,
       { timeout: 60_000 }
     );
     await expect(page.locator('html')).toHaveAttribute('lang', 'de');

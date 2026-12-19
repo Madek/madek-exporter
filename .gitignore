@@ -4,6 +4,7 @@
 *.log
 *jar
 .DS_Store
+.env
 .calva/
 .lein-deps-sum
 .lein-env

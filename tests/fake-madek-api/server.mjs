@@ -9,6 +9,10 @@
  *          GET /api-v2/media-entries/:id/media-files/ (default 200).
  *          Set to 500 to simulate a v2 file-list failure while /api
  *          media-file and data-stream stay 200.
+ *        FAKE_MADEK_TRUNCATE_DATA_STREAM=1 — first GET of each data-stream
+ *          without Range closes after FAKE_MADEK_TRUNCATE_AFTER_BYTES
+ *          (default 10) while advertising the full Content-Length. A later
+ *          Range request returns 206 with the remainder.
  */
 import http from 'node:http';
 import {
@@ -68,8 +72,88 @@ function mediaFilesListStatus() {
   return n;
 }
 const MEDIA_FILES_STATUS = mediaFilesListStatus();
+const TRUNCATE_DATA_STREAM = process.env.FAKE_MADEK_TRUNCATE_DATA_STREAM === '1';
 const BASE = `http://127.0.0.1:${PORT}`;
 const LOG = '[fake-madek-api]';
+const truncatedStreams = new Set();
+
+function truncateAfterBytes(size) {
+  const raw = process.env.FAKE_MADEK_TRUNCATE_AFTER_BYTES;
+  const fallback = Math.min(10, Math.max(1, size - 1));
+  if (raw == null || String(raw).trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) return fallback;
+  return Math.min(n, Math.max(1, size - 1));
+}
+
+function parseByteRange(rangeHeader, size) {
+  if (!rangeHeader) return null;
+  const m = String(rangeHeader).trim().match(/^bytes=(\d*)-(\d*)$/i);
+  if (!m) return null;
+  const startRaw = m[1];
+  const endRaw = m[2];
+  if (startRaw === '' && endRaw === '') return null;
+  let start;
+  let end;
+  if (startRaw === '') {
+    const suffix = Number(endRaw);
+    if (!Number.isInteger(suffix) || suffix <= 0) return { unsatisfiable: true };
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number(startRaw);
+    end = endRaw === '' ? size - 1 : Number(endRaw);
+    if (!Number.isInteger(start) || !Number.isInteger(end)) return null;
+    if (end >= size) end = size - 1;
+  }
+  if (start < 0 || start >= size || start > end) return { unsatisfiable: true };
+  return { start, end };
+}
+
+function sendDataStream(req, res, bytes, truncateKey) {
+  const total = bytes.length;
+  const parsed = parseByteRange(req.headers.range, total);
+  if (parsed?.unsatisfiable) {
+    res.writeHead(416, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Content-Range': `bytes */${total}`,
+      'Accept-Ranges': 'bytes',
+    });
+    res.end();
+    return;
+  }
+  if (parsed) {
+    const slice = bytes.subarray(parsed.start, parsed.end + 1);
+    res.writeHead(206, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': slice.length,
+      'Content-Range': `bytes ${parsed.start}-${parsed.end}/${total}`,
+      'Accept-Ranges': 'bytes',
+    });
+    res.end(slice);
+    return;
+  }
+  if (TRUNCATE_DATA_STREAM && truncateKey && !truncatedStreams.has(truncateKey)) {
+    truncatedStreams.add(truncateKey);
+    const after = truncateAfterBytes(total);
+    const prefix = bytes.subarray(0, after);
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': total,
+      'Accept-Ranges': 'bytes',
+    });
+    res.write(prefix, () => {
+      req.socket.destroy();
+    });
+    return;
+  }
+  res.writeHead(200, {
+    'Content-Type': 'application/octet-stream',
+    'Content-Length': total,
+    'Accept-Ranges': 'bytes',
+  });
+  res.end(bytes);
+}
 
 const CT_JSON_ROA = 'application/json-roa+json; charset=utf-8';
 const CT_JSON = 'application/json; charset=utf-8';
@@ -453,11 +537,7 @@ function handleApiV1(req, res, path) {
       sendJson(res, 404, { message: 'Media file not found' }, CT_JSON_ROA);
       return true;
     }
-    res.writeHead(200, {
-      'Content-Type': 'application/octet-stream',
-      'Content-Length': FAKE_MEDIA_FILE_BYTES.length,
-    });
-    res.end(FAKE_MEDIA_FILE_BYTES);
+    sendDataStream(req, res, FAKE_MEDIA_FILE_BYTES, `api:${streamMatch[1]}`);
     return true;
   }
 
@@ -606,11 +686,7 @@ function handleApiV2(req, res, path) {
     if (!entry) {
       sendJson(res, 404, { message: 'Media file not found' });
     } else {
-      res.writeHead(200, {
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': FAKE_MEDIA_FILE_BYTES.length,
-      });
-      res.end(FAKE_MEDIA_FILE_BYTES);
+      sendDataStream(req, res, FAKE_MEDIA_FILE_BYTES, `api-v2:${v2StreamMatch[1]}`);
     }
     return true;
   }
@@ -689,9 +765,9 @@ function handleExportStubsReady(req, res, path) {
 /** In-memory access log for JVM/fake-server tests (not part of Madek). */
 const recordedRequests = [];
 
-function recordRequest(method, path) {
+function recordRequest(method, path, range) {
   if (path === '/_test/requests' || path.startsWith('/_test/')) return;
-  recordedRequests.push({ method, path });
+  recordedRequests.push({ method, path, range: range || null });
 }
 
 function handleTestRequests(req, res, path) {
@@ -711,7 +787,7 @@ function handleTestRequests(req, res, path) {
 const server = http.createServer((req, res) => {
   const path = req.url?.split('?')[0] ?? '';
   console.log(`${LOG} ${req.method} ${path}`);
-  recordRequest(req.method, path);
+  recordRequest(req.method, path, req.headers.range);
 
   if (handleTestRequests(req, res, path)) return;
   if (handleExportStubsReady(req, res, path)) return;
@@ -740,6 +816,11 @@ server.listen(PORT, '127.0.0.1', () => {
         `${LOG} GET /api-v2/media-entries/:id/media-files/ → HTTP ${MEDIA_FILES_STATUS} (FAKE_MADEK_MEDIA_FILES_STATUS)`
       );
     }
+  }
+  if (TRUNCATE_DATA_STREAM) {
+    console.log(
+      `${LOG} data-stream first GET truncates, then Range → 206 (FAKE_MADEK_TRUNCATE_DATA_STREAM=1)`
+    );
   }
   console.log(
     `${LOG} HTML resolve stubs: /entries/{uuid|${FAKE_MEDIA_ENTRY_SPEAKING}}, ` +

@@ -48,7 +48,7 @@
       (is (= media-entry-id (:entity-id result)))
       (is (= url (:uuid-url result)))))
 
-  (testing "speaking entry HTML greps MediaEntry uuid"
+  (testing "speaking entry resolves MediaEntry uuid"
     (let [url (str fake-base-url "/entries/" entry-speaking)
           result (resolve-entity-url/resolve-url url)]
       (is (= true (:speaking result)))
@@ -56,7 +56,7 @@
       (is (= (str fake-base-url "/entries/" media-entry-id)
              (:uuid-url result)))))
 
-  (testing "speaking set HTML greps Collection uuid"
+  (testing "speaking set resolves Collection uuid"
     (let [url (str fake-base-url "/sets/" set-speaking)
           result (resolve-entity-url/resolve-url url)]
       (is (= true (:speaking result)))

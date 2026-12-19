@@ -67,6 +67,7 @@
 (defn section []
   [:div.about {:id section-id}
    [:h4 (i18n/t :about/title)]
+   [:p (i18n/t :about/access-note)]
    [version-component]
    [electron-component]
    [supported-os-component]])

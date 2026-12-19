@@ -177,29 +177,11 @@
           (is (= set-speaking-uuid
                  (:entity-id (resolve-entity-url/resolve-url set-speaking-url))))))
 
-      (testing "speaking entry URL resolves from HTML og:url"
+      (testing "speaking entry URL resolves via API custom_urls"
         (with-redefs [request-log/http-get
-                      (fn [url _opts]
-                        (is (= entry-speaking-url url))
-                        {:status 200
-                         :body (fixture-html
-                                "entries-katalog_viper_basel_2003.html")})]
-          (is (= {:url entry-speaking-url
-                  :uuid-url entry-uuid-url
-                  :entity-id entry-uuid
-                  :entity-type :entry
-                  :speaking true}
-                 (resolve-entity-url/resolve-url entry-speaking-url)))))
-
-      (testing "API fallback when HTML is Cloudflare-blocked"
-        (with-redefs [request-log/http-get
-                      (fn [url _opts]
+                      (fn [url opts]
+                        (is (false? (:follow-redirects opts)))
                         (cond
-                          (= url entry-speaking-url)
-                          {:status 403
-                           :headers {"Server" "cloudflare"}
-                           :body "<title>Attention Required! | Cloudflare</title>"}
-
                           (string/includes? url "/api-v2/custom_urls/")
                           (custom-url-ok entry-speaking entry-uuid :entry)
 
@@ -212,13 +194,50 @@
                   :speaking true}
                  (resolve-entity-url/resolve-url entry-speaking-url)))))
 
-      (testing "API fallback via /api/media-entries/:slug when HTML has no uuid"
+      (testing "v2 I/O error still tries v1 entity endpoint before HTML"
         (with-redefs [request-log/http-get
                       (fn [url _opts]
                         (cond
-                          (= url entry-speaking-url)
-                          {:status 200 :body "<html><head></head><body></body></html>"}
+                          (string/includes? url "/api-v2/custom_urls/")
+                          (throw (java.io.IOException. "connection reset"))
 
+                          (string/includes? url (str "/api/media-entries/" entry-speaking))
+                          {:status 200
+                           :body (cheshire/generate-string {:id entry-uuid})}
+
+                          :else
+                          (throw (ex-info "unexpected url" {:url url}))))]
+          (is (= entry-uuid
+                 (:entity-id (resolve-entity-url/resolve-url entry-speaking-url))))))
+
+      (testing "speaking entry falls back to HTML og:url when API misses"
+        (with-redefs [request-log/http-get
+                      (fn [url _opts]
+                        (cond
+                          (string/includes? url "/api-v2/custom_urls/")
+                          (not-found)
+
+                          (string/includes? url (str "/api/media-entries/" entry-speaking))
+                          (not-found)
+
+                          (= url entry-speaking-url)
+                          {:status 200
+                           :body (fixture-html
+                                  "entries-katalog_viper_basel_2003.html")}
+
+                          :else
+                          (throw (ex-info "unexpected url" {:url url}))))]
+          (is (= {:url entry-speaking-url
+                  :uuid-url entry-uuid-url
+                  :entity-id entry-uuid
+                  :entity-type :entry
+                  :speaking true}
+                 (resolve-entity-url/resolve-url entry-speaking-url)))))
+
+      (testing "API fallback via /api/media-entries/:slug when custom_urls misses"
+        (with-redefs [request-log/http-get
+                      (fn [url _opts]
+                        (cond
                           (string/includes? url "/api-v2/custom_urls/")
                           (not-found)
 
@@ -246,10 +265,8 @@
       (testing "canonical host alias is accepted when connected via short host"
         (with-redefs [request-log/http-get
                       (fn [url _opts]
-                        (is (= entry-speaking-canonical-url url))
-                        {:status 200
-                         :body (fixture-html
-                                "entries-katalog_viper_basel_2003.html")})]
+                        (is (string/includes? url "/api-v2/custom_urls/"))
+                        (custom-url-ok entry-speaking entry-uuid :entry))]
           (is (= entry-uuid
                  (:entity-id
                   (resolve-entity-url/resolve-url entry-speaking-canonical-url))))))

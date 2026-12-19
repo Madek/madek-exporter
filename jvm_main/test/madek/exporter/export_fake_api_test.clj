@@ -13,12 +13,13 @@
    [madek.exporter.request-log :as request-log]
    [madek.exporter.server.prefix-options :as prefix-options]
    [madek.exporter.server.web :as web]
-   [madek.exporter.state :as state]
-   ))
+   [madek.exporter.state :as state]))
 
 (def ^:private fake-base-url (System/getenv "FAKE_MADEK_API_TEST_URL"))
 (def ^:private valid-token "test-token")
 (def ^:private media-entry-id "00000000-0000-4000-8000-000000000010")
+(def ^:private media-file-id "00000000-0000-4000-8000-000000000011")
+(def ^:private fake-media-file-bytes (.getBytes "fake-madek-media-file-bytes\n" "UTF-8"))
 (def ^:private set-id "00000000-0000-4000-8000-000000000020")
 (def ^:private set-entry-ids
   ["00000000-0000-4000-8000-000000000010"
@@ -46,6 +47,31 @@
   (f))
 
 (use-fixtures :each clear-state-fixture)
+
+(deftest stale-worker-cannot-complete-a-new-download
+  (doseq [restart? [false true]]
+    (let [ready (promise)
+          proceed (promise)
+          notifications (atom 0)]
+      (reset! state/db {:download {:download-generation 1
+                                   :download-finished false
+                                   :entity {:type :media-entry}}})
+      (with-redefs-fn {#'export/download-media-entry
+                       (fn [& _] (deliver ready true) @proceed)
+                       (ns-resolve 'madek.exporter.server.web 'finish-download-timing!)
+                       (fn []
+                         (when restart?
+                           (swap! state/db assoc-in [:download :download-generation] 2)))
+                       (ns-resolve 'madek.exporter.server.web 'notify-download-ui!)
+                       (fn [] (swap! notifications inc))}
+        (fn []
+          (let [worker (web/start-download-future
+                        "id" [{:label :api :transport :roa}] false true nil {} 1)]
+            (is (= true (deref ready 5000 false)))
+            (deliver proceed true)
+            (is (not= ::timeout (deref worker 5000 ::timeout)))
+            (is (= (not restart?) (get-in @state/db [:download :download-finished])))
+            (is (= (if restart? 0 1) @notifications))))))))
 
 (defn- connect-fake!
   [& {:keys [api-mode] :or {api-mode :api}}]
@@ -552,5 +578,105 @@
           (is (some #(= 500 (:status %)) v2-list)
               (str "api-v2 media-files list status 500, got "
                    (mapv #(select-keys % [:url :status]) v2-list)))))
+      (finally
+        (stop-server! proc)))))
+
+(defn- start-truncated-stream-server!
+  "Fake Madek that closes the first data-stream GET early, then Range → 206."
+  []
+  (let [port (free-port)
+        root (project-root)
+        log-file (io/file (System/getProperty "java.io.tmpdir")
+                          (str "fake-madek-truncate-stream-" port ".log"))
+        pb (doto (ProcessBuilder. ["node" "tests/fake-madek-api/server.mjs"])
+             (.directory root)
+             (.redirectErrorStream true)
+             (.redirectOutput log-file))
+        base (str "http://127.0.0.1:" port)]
+    (doto (.environment pb)
+      (.put "FAKE_MADEK_API_PORT" (str port))
+      (.put "FAKE_MADEK_API_TOKEN" valid-token)
+      (.put "FAKE_MADEK_TRUNCATE_DATA_STREAM" "1")
+      (.put "FAKE_MADEK_TRUNCATE_AFTER_BYTES" "10"))
+    (let [proc (.start pb)]
+      (loop [n 0]
+        (cond
+          (not (.isAlive proc))
+          (throw (ex-info "fake-madek-api exited before listening"
+                          {:log (slurp log-file)}))
+
+          (http-up? (str base "/api-v2/_export-stubs-ready"))
+          {:proc proc :base base :log log-file}
+
+          (> n 50)
+          (do (.destroyForcibly proc)
+              (throw (ex-info "fake-madek-api did not start"
+                              {:log (try (slurp log-file) (catch Exception _ ""))})))
+
+          :else
+          (do (Thread/sleep 100) (recur (inc n))))))))
+
+(defn- exported-original [target-dir tree]
+  (io/file target-dir tree media-entry-id "media-files" media-file-id
+           "fake-export.bin"))
+
+(defn- fake-requests [base]
+  (let [res (http/get (str base "/_test/requests")
+                      {:as :json :throw-exceptions false})]
+    (is (= 200 (:status res)))
+    (vec (get-in res [:body :requests]))))
+
+(deftest truncated-data-stream-is-completed-by-resume
+  (let [{:keys [proc base]} (start-truncated-stream-server!)]
+    (try
+      (let [target-dir (doto (io/file (System/getProperty "java.io.tmpdir")
+                                      (str "madek-truncate-resume-" (System/nanoTime)))
+                         (.mkdirs)
+                         (.deleteOnExit))
+            response (connection/connect-to-madek-server
+                      {:body {:url base
+                              :api-token valid-token
+                              :sign-in-method :token
+                              :api-mode "both"}})]
+        (is (= 202 (:status response)) "connect to truncating fake Madek")
+        (is (= 204 (:status (web/download-step1
+                             {:body {:entity-id media-entry-id
+                                     :entity-type "entry"
+                                     :url (str base "/entries/" media-entry-id)
+                                     :target-directory (.getAbsolutePath target-dir)}}))))
+        (is (= 204 (:status (web/patch-download
+                             {:body {:step2-completed true
+                                     :skip_media_files false
+                                     :recursive false}}))))
+        (http/delete (str base "/_test/requests")
+                     {:as :json :throw-exceptions false})
+        (is (= 202 (:status (web/download {}))))
+        (is (await-download-finished!)
+            "export finishes after resuming truncated originals")
+        (is (nil? (get-in @state/db [:download :errors]))
+            (str "download errors: " (pr-str (get-in @state/db [:download :errors]))))
+        (doseq [tree ["api" "api-v2"]]
+          (let [file (exported-original target-dir tree)]
+            (is (.isFile file) (str tree " original exists"))
+            (is (= (alength fake-media-file-bytes) (.length file))
+                (str tree " original length after resume"))
+            (is (= (seq fake-media-file-bytes)
+                   (seq (java.nio.file.Files/readAllBytes (.toPath file))))
+                (str tree " original bytes after resume"))))
+        (let [requests (fake-requests base)
+              api-streams (filter #(re-find #"/api/media-files/[^/]+/data-stream"
+                                            (str (:path %)))
+                                  requests)
+              v2-streams (filter #(re-find #"/api-v2/media-files/[^/]+/data-stream"
+                                           (str (:path %)))
+                                 requests)]
+          (is (>= (count api-streams) 2)
+              (str "/api data-stream retried, got " (mapv :path api-streams)))
+          (is (some :range api-streams)
+              (str "/api resume used Range, got " (pr-str api-streams)))
+          (is (>= (count v2-streams) 2)
+              (str "/api-v2 data-stream retried, got " (mapv :path v2-streams)))
+          (is (some :range v2-streams)
+              (str "/api-v2 resume used Range, got " (pr-str v2-streams)))))
       (finally
         (stop-server! proc)))))
