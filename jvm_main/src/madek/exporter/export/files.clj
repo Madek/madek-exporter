@@ -119,10 +119,14 @@
       (unsatisfied-range-total response)))
 
 (defn- content-range-matches-written?
-  "True when a 206 body's (well-formed) Content-Range starts at `written`."
+  "True when a 206 body's (well-formed) Content-Range starts at `written` and
+  its Content-Length, when sent, equals the range length."
   [response written]
-  (when-let [{:keys [start]} (parse-content-range response)]
-    (= start written)))
+  (when-let [{:keys [start end]} (parse-content-range response)]
+    (let [content-length (header-content-length response)]
+      (and (= start written)
+           (or (nil? content-length)
+               (= content-length (inc (- end start))))))))
 
 (defn- cancelled-error? [e]
   (or (= :download-cancelled (:type (ex-data e)))
@@ -243,7 +247,10 @@
   [response written rewrite? known-total]
   (let [cl (header-content-length response)
         range-body (content-range-body-length response)
-        this-copy (or cl range-body)
+        ;; A 206 body is exactly its Content-Range span.
+        this-copy (if (= 206 (:status response))
+                    (or range-body cl)
+                    (or cl range-body))
         range-total (header-content-range-total response)
         from-response (or range-total
                           (when (and cl rewrite?) cl)
@@ -394,6 +401,15 @@
        (catch Exception e
          (close-stream-body! response)
          (throw e)))
+     (when (and rewrite?
+                (= 206 (:status response))
+                (not (content-range-matches-written? response 0)))
+       ;; Bytes are about to be written at offset zero: a 206 for any other
+       ;; start would corrupt the file and every later resume offset.
+       (close-stream-body! response)
+       (throw (ex-info "data-stream 206 does not cover the file from byte zero"
+                       {:path path
+                        :content-range (header-ci (:headers response) "content-range")})))
      (let [status (:status response)
            append? (and (not rewrite?)
                         (= 206 status)

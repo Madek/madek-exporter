@@ -291,8 +291,12 @@
      (if (ok-status? (:status response))
        response
        (do
+         ;; Best effort: a failing close must not hide the status/headers
+         ;; (e.g. an EOF-confirming 416) that callers inspect.
          (when (instance? java.io.InputStream (:body response))
-           (.close ^java.io.InputStream (:body response)))
+           (try
+             (.close ^java.io.InputStream (:body response))
+             (catch Exception _ nil)))
          (throw-http! path response))))))
 
 (defn fetch-pages

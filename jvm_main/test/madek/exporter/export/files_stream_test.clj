@@ -3,8 +3,10 @@
   (:require
    [clojure.java.io :as io]
    [clojure.test :refer [deftest is testing]]
+   [madek.exporter.api-v2 :as api-v2]
    [madek.exporter.export.files :as files]
    [madek.exporter.perf-log :as perf-log]
+   [madek.exporter.request-log :as request-log]
    [madek.exporter.state :as state])
   (:import
    [java.io ByteArrayInputStream IOException OutputStream]
@@ -605,3 +607,60 @@
           "bytes 0-9/10 is not `bytes */N`, so 10 saved bytes must not count as complete")
       (finally
         (.delete (io/file path))))))
+
+(deftest initial-206-must-start-at-byte-zero
+  (let [path (tmp-path)
+        closed? (atom false)
+        body (proxy [ByteArrayInputStream] [(byte-array (drop 10 payload))]
+               (close [] (reset! closed? true)))
+        response {:status 206
+                  :headers {"content-range" "bytes 10-26/27"
+                            "content-length" "17"}
+                  :body body}]
+    (try
+      (reset! state/db {:download {:cancel-requested false
+                                   :download-generation 1}})
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"does not cover the file from byte zero"
+                            (files/save-http-stream! response path nil (fn [_] nil))))
+      (is @closed? "the rejected body is closed")
+      (is (not (.exists (io/file path))) "nothing is written at offset zero")
+      (finally
+        (.delete (io/file path))))))
+
+(deftest content-length-must-match-the-206-range-length
+  (let [path (tmp-path)
+        n (alength payload)
+        first (stream-response 200 (byte-array (take 10 payload))
+                               {"content-length" (str n)})
+        ;; bytes 10-19 is 10 bytes, but the server advertises and sends 17.
+        oversized (stream-response 206 (byte-array (drop 10 payload))
+                                   {"content-range" (str "bytes 10-19/" n)
+                                    "content-length" (str (- n 10))})
+        full (stream-response 200 payload {"content-length" (str n)})
+        calls (atom [])
+        refetch! (fn [headers]
+                   (swap! calls conj headers)
+                   (if (get headers "Range") oversized full))]
+    (try
+      (reset! state/db {:download {:cancel-requested false
+                                   :download-generation 1}})
+      (is (= n (files/save-http-stream! first path nil refetch!)))
+      (is (some nil? @calls) "disagreeing headers trigger a full rewrite")
+      (is (= (seq payload)
+             (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path))))))
+      (finally
+        (.delete (io/file path))))))
+
+(deftest get-stream-keeps-416-metadata-when-closing-the-body-fails
+  (let [body (proxy [ByteArrayInputStream] [(byte-array 0)]
+               (close [] (throw (IOException. "close failed"))))]
+    (with-redefs [request-log/http-get
+                  (fn [_ _] {:status 416
+                             :headers {"content-range" "bytes */27"}
+                             :body body})]
+      (let [e (try (api-v2/get-stream! "http://madek.test/api-v2" "/x" {} {"Range" "bytes=27-"})
+                   nil
+                   (catch clojure.lang.ExceptionInfo e e))]
+        (is (some? e))
+        (is (= 416 (:status (ex-data e))))
+        (is (= {"content-range" "bytes */27"} (:headers (ex-data e))))))))

@@ -150,7 +150,8 @@ export async function connectSente(opts) {
     return String(data ?? '');
   }
 
-  async function tryWebSocket() {
+  /** Called when an established WebSocket closes without close() being requested. */
+  async function tryWebSocket(onUnexpectedClose) {
     if (typeof WebSocket !== 'function') {
       throw new Error('WebSocket is not available');
     }
@@ -184,6 +185,7 @@ export async function connectSente(opts) {
       ws.addEventListener('close', () => {
         state.open = false;
         if (!state.handshake) fail(new Error('WebSocket closed before Sente handshake'));
+        else if (!state.closed) onUnexpectedClose?.();
       });
       // Keep this listener for the socket lifetime so the :madek/db snapshot
       // that follows the handshake cannot be dropped between handlers.
@@ -261,8 +263,30 @@ export async function connectSente(opts) {
   }
 
   let closer;
+  let recovering = false;
+  // This client does not reconnect a WebSocket; after an unexpected close it
+  // continues over AJAX long-poll so captured state keeps following the JVM.
+  async function recoverOverAjax() {
+    if (state.closed || recovering) return;
+    recovering = true;
+    log('Sente WebSocket closed unexpectedly; continuing over AJAX long-poll');
+    try {
+      state.handshake = null;
+      const ajax = await startAjax();
+      if (state.closed) {
+        await ajax.close();
+      } else {
+        closer = ajax;
+      }
+    } catch (err) {
+      log(`Sente AJAX recovery failed: ${err.message || err}`);
+    }
+  }
+
   try {
-    closer = await tryWebSocket();
+    closer = await tryWebSocket(() => {
+      recoverOverAjax();
+    });
     log('Sente connected over WebSocket');
   } catch (err) {
     log(`Sente WebSocket unavailable (${err.message || err}); falling back to AJAX long-poll`);

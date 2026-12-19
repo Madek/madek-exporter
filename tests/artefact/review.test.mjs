@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { createStreamRedactor, loadRepoEnv, redactText } from './load-env.mjs';
 import { downloadDurationMs, hasFailedMadekRequest } from './requests.mjs';
 import http from 'node:http';
-import { WS_PONG, downloadFinishedForTarget, wsPongFor } from './sente.mjs';
+import { createHash } from 'node:crypto';
+import { WS_PONG, connectSente, downloadFinishedForTarget, wsPongFor } from './sente.mjs';
 import { DEFAULT_JVM_REQUEST_TIMEOUT_MS, makeJvmClient } from './jvm.mjs';
 
 test('dotenv preserves empty values and loads absent values', (t) => {
@@ -272,4 +273,50 @@ test('server ws-ping is answered with a ws-pong, other messages are not', () => 
   assert.equal(wsPongFor('-[:madek/db {}]'), null);
   assert.equal(wsPongFor('-[:chsk/handshake [nil nil nil true]]'), null);
   assert.equal(wsPongFor(''), null);
+});
+
+test('Sente client keeps following the JVM over AJAX after an unexpected WebSocket close', { timeout: 30_000 }, async () => {
+  const frame = (text) => {
+    const payload = Buffer.from(text);
+    assert.ok(payload.length < 126);
+    return Buffer.concat([Buffer.from([0x81, payload.length]), payload]);
+  };
+  const handshake = '-[:chsk/handshake [nil nil nil true]]';
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    if (url.searchParams.get('handshake?') === 'true') {
+      res.end(handshake);
+    } else if (!server.polled) {
+      server.polled = true;
+      res.end('-[:chsk/recv [:madek/db {:marker "ajax"}]]');
+    } else {
+      setTimeout(() => res.end('-:chsk/timeout'), 200);
+    }
+  });
+  server.on('upgrade', (req, socket) => {
+    const accept = createHash('sha1')
+      .update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest('base64');
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
+    );
+    socket.write(frame(handshake));
+    socket.write(frame('-[:chsk/recv [:madek/db {:marker "ws"}]]'));
+    setTimeout(() => socket.destroy(), 300);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  let sente;
+  try {
+    sente = await connectSente({ port: server.address().port, authHeader: 'Basic abc' });
+    assert.equal(sente.transport(), 'ws');
+    const deadline = Date.now() + 10_000;
+    while (sente.getDb()?.marker !== 'ajax' && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(sente.getDb()?.marker, 'ajax', 'state follows the JVM after the socket dropped');
+  } finally {
+    await sente?.close();
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  }
 });
