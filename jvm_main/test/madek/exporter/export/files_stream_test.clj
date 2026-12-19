@@ -510,13 +510,57 @@
         (finally
           (.delete (io/file path)))))))
 
-(deftest unaccepted-416-is-not-flagged-verified
-  (perf-log/clear!)
+(defn- log-416! [url content-range]
   (let [logged (perf-log/wrap-perf
-                (fn [_] {:status 416 :headers {"content-range" "bytes */27"}}))]
-    (logged {:method :get :url "http://madek.test/api/data-stream"}))
-  (perf-log/mark-verified-eof! 26)
-  (is (nil? (:verified-eof (first (perf-log/entries)))))
-  (perf-log/mark-verified-eof! 27)
-  (is (true? (:verified-eof (first (perf-log/entries)))))
+                (fn [_] {:status 416 :headers {"Content-Range" content-range}}))]
+    (logged {:method :get :url url})
+    (perf-log/last-request-id)))
+
+(deftest verified-eof-marks-only-the-matching-request
+  (perf-log/clear!)
+  (let [other (log-416! "http://madek.test/api/a" "bytes */27")
+        mine (log-416! "http://madek.test/api/b" "bytes */27")]
+    (perf-log/mark-verified-eof! mine 26)
+    (is (empty? (filter :verified-eof (perf-log/entries))) "total must match")
+    (perf-log/mark-verified-eof! nil 27)
+    (is (empty? (filter :verified-eof (perf-log/entries))) "no request id, no flag")
+    (perf-log/mark-verified-eof! mine 27)
+    (is (= {other nil mine true}
+           (into {} (map (juxt :id :verified-eof)) (perf-log/entries)))
+        "an earlier unrelated 416 with the same total stays unflagged"))
   (perf-log/clear!))
+
+(deftest verified-eof-tolerates-content-range-case-and-spacing
+  (doseq [raw ["Bytes */27" "bytes  */27" "  BYTES\t*/27  "]]
+    (perf-log/clear!)
+    (let [id (log-416! "http://madek.test/api/a" raw)]
+      (perf-log/mark-verified-eof! id 27)
+      (is (true? (:verified-eof (first (perf-log/entries)))) raw)))
+  (perf-log/clear!))
+
+(deftest accepted-416-flags-its-own-entry-among-parallel-requests
+  (perf-log/clear!)
+  (let [n (alength payload)
+        path (tmp-path)
+        unrelated (log-416! "http://madek.test/api/other" (str "bytes */" n))
+        first (no-length-first-response (byte-array (take 10 payload)))
+        mid (stream-response 206 (byte-array (drop 10 payload))
+                             {"content-range" (str "bytes 10-" (dec n) "/*")})
+        logged (perf-log/wrap-perf
+                (fn [_] {:status 416 :headers {"content-range" (str "Bytes  */" n)}
+                         :body (ByteArrayInputStream. (byte-array 0))}))
+        calls (atom 0)
+        refetch! (fn [_]
+                   (case (swap! calls inc)
+                     1 mid
+                     2 (logged {:method :get :url "http://madek.test/api/mine"})))]
+    (try
+      (reset! state/db {:download {:cancel-requested false :download-generation 1}})
+      (is (= n (files/save-http-stream! first path nil refetch!)))
+      (let [flags (into {} (map (juxt :url :verified-eof)) (perf-log/entries))]
+        (is (nil? (get flags "http://madek.test/api/other")))
+        (is (true? (get flags "http://madek.test/api/mine")))
+        (is (not= unrelated (:id (last (perf-log/entries))))))
+      (finally
+        (.delete (io/file path))
+        (perf-log/clear!)))))

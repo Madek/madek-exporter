@@ -225,20 +225,43 @@ test('export duration comes from download timestamps, not header-arrival times',
   assert.equal(downloadDurationMs({ 'download-started-at': 9, 'download-finished-at': 1 }), null);
 });
 
-test('global WebSocket sends Authorization and Cookie via the headers init object', async () => {
-  const server = http.createServer();
-  const seen = new Promise((resolve) => {
-    server.on('upgrade', (req, socket) => {
-      resolve({ auth: req.headers.authorization, cookie: req.headers.cookie });
-      socket.destroy();
-    });
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/chsk`, {
-    headers: { Authorization: 'Basic abc', Cookie: 'a=b' },
-  });
-  ws.addEventListener('error', () => {});
-  const headers = await seen;
-  server.close();
-  assert.deepEqual(headers, { auth: 'Basic abc', cookie: 'a=b' });
-});
+test(
+  'global WebSocket sends Authorization and Cookie via the headers init object',
+  { timeout: 15_000 },
+  async () => {
+    const server = http.createServer();
+    let ws;
+    try {
+      const seen = new Promise((resolve, reject) => {
+        server.on('upgrade', (req, socket) => {
+          resolve({ auth: req.headers.authorization, cookie: req.headers.cookie });
+          socket.destroy();
+        });
+        server.on('error', reject);
+        setTimeout(() => reject(new Error('no upgrade request within 10s')), 10_000).unref();
+      });
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/chsk`, {
+        headers: { Authorization: 'Basic abc', Cookie: 'a=b' },
+      });
+      // The server destroys the socket after the upgrade request, so an error
+      // event is expected; only a pre-upgrade failure must fail the test.
+      const failedEarly = new Promise((_, reject) => {
+        ws.addEventListener('error', (ev) => setTimeout(() => reject(new Error(ev?.message || 'WebSocket error before upgrade')), 1000));
+      });
+      const headers = await Promise.race([seen, failedEarly]);
+      assert.deepEqual(headers, { auth: 'Basic abc', cookie: 'a=b' });
+    } finally {
+      try {
+        ws?.close();
+      } catch {
+        /* ignore */
+      }
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+);

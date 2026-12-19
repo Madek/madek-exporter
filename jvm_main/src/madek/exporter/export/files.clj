@@ -288,7 +288,8 @@
 (defn- resume-stream-response!
   "GET the remainder with Range. Retries failed resume requests without
   recopying a closed body. Returns `{:response :attempt :rewrite?}`, or
-  `{:complete? true}` when the server answers `416 bytes */written`.
+  `{:complete? true :request-id id}` when the server answers `416 bytes */written`
+  (`id` is the perf-log entry of that response).
   A 206 is appended only when Content-Range starts at `written` and does not
   contradict `known-total`; otherwise the body is closed and a full rewrite
   is attempted."
@@ -298,6 +299,7 @@
       (throw (ex-info "data-stream resume retries exhausted"
                       {:path path :written written :attempts attempt})))
     (backoff-before-resume! (inc attempt))
+    (perf-log/forget-last-request-id!)
     (let [next (try
                  (refetch! {"Range" (str "bytes=" written "-")})
                  (catch Exception e
@@ -315,11 +317,12 @@
                          nil))))]
       (if-not next
         (recur (inc attempt))
-        (let [next-status (:status next)]
+        (let [next-status (:status next)
+              request-id (perf-log/last-request-id)]
           (cond
             (range-not-satisfiable-complete? next written)
             (do (close-stream-body! next)
-                {:complete? true})
+                {:complete? true :request-id request-id})
 
             (and (= 206 next-status)
                  (content-range-matches-written? next written)
@@ -442,7 +445,7 @@
                (and (:complete? resumed)
                     (or (nil? known-total') (= known-total' written')))
                (do
-                 (perf-log/mark-verified-eof! written')
+                 (perf-log/mark-verified-eof! (:request-id resumed) written')
                  (when on-progress
                    (on-progress written' written'))
                  written')
