@@ -433,20 +433,28 @@
 
 (defn- stop-download-work!
   "Cancel in-flight download work, await a brief shutdown, and recreate the
-  HTTP pool so a restart is not starved by leaked connections."
+  HTTP pool so a restart is not starved by leaked connections.
+  Returns the generation bumped under the lifecycle lock; callers that mark
+  the cancellation must bind it so a concurrent restart is never adopted."
   []
-  (locking download-lifecycle-lock
-    (control/bump-generation!)
-    (swap! state/db assoc-in [:download :cancel-requested] true)
-    (export/abort-parallel-downloads!)
-    (when-let [f @download-future]
-      (when-not (realized? f)
-        (future-cancel f))
-      (try
-        (deref f download-stop-await-ms ::timeout)
-        (catch Exception _))
-      (reset! download-future nil)))
-  (utils/reset-http-conn-manager!))
+  (let [gen (locking download-lifecycle-lock
+              (let [gen (control/bump-generation!)]
+                (swap! state/db
+                       (fn [db]
+                         (if (timing-owned-by? db gen)
+                           (assoc-in db [:download :cancel-requested] true)
+                           db)))
+                (export/abort-parallel-downloads!)
+                (when-let [f @download-future]
+                  (when-not (realized? f)
+                    (future-cancel f))
+                  (try
+                    (deref f download-stop-await-ms ::timeout)
+                    (catch Exception _))
+                  (reset! download-future nil))
+                gen))]
+    (utils/reset-http-conn-manager!)
+    gen))
 
 (defn- reset-download-progress!
   "Hard-clear progress so a restart never reuses stale items/errors.
@@ -588,8 +596,9 @@
      {:status 202})))
 
 (defn cancel-download [_]
-  (stop-download-work!)
-  (mark-download-cancelled!)
+  (let [gen (stop-download-work!)]
+    (binding [control/*download-generation* gen]
+      (mark-download-cancelled!)))
   {:status 204})
 
 (defn compare-download-data [_]

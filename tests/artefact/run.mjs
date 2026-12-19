@@ -423,7 +423,7 @@ function waitForResolveUrl(page) {
 function appendElectronLog(logFile, chunk) {
   if (!logFile) return;
   try {
-    fs.appendFileSync(logFile, chunk);
+    fs.appendFileSync(logFile, redactText(String(chunk), currentSecrets()));
   } catch {
     /* ignore */
   }
