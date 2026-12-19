@@ -190,3 +190,26 @@ test('stream redactor catches secrets split across chunks and flushes the rest',
   }
   assert.equal(redactor.push('plain text') + redactor.flush(), 'plain text');
 });
+
+test('a 416 bytes */N after a 206 reaching byte N is a verified EOF, any other 416 fails', () => {
+  const url = 'https://example.invalid/api-v2/media-files/1/data-stream';
+  const partial = { url, status: 206, headers: { 'content-range': 'bytes 10-26/*' } };
+  const eof = { url, status: 416, headers: { 'content-range': 'bytes */27' } };
+  assert.equal(hasFailedMadekRequest([partial, eof]), false);
+  assert.equal(hasFailedMadekRequest([eof]), true, 'no earlier delivery of those bytes');
+  assert.equal(
+    hasFailedMadekRequest([{ ...partial, headers: { 'content-range': 'bytes 10-19/*' } }, eof]),
+    true,
+    'earlier bytes stop short of the confirmed total'
+  );
+  assert.equal(
+    hasFailedMadekRequest([partial, { url, status: 416, headers: {} }]),
+    true,
+    '416 without Content-Range */N'
+  );
+  assert.equal(
+    hasFailedMadekRequest([partial, { ...eof, url: `${url}2` }]),
+    true,
+    'different URL'
+  );
+});

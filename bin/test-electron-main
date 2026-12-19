@@ -10,6 +10,6 @@ OUT="tmp/electron-main-test"
 rm -rf "$OUT"
 mkdir -p "$OUT"
 CP="$($LEIN with-profile dev classpath 2>/dev/null | tail -1)"
-java -cp "electron_main/src/all:electron_main/test:${CP}" clojure.main -m cljs.main \
+"${ROOT}/bin/with-mise" java -cp "electron_main/src/all:electron_main/test:${CP}" clojure.main -m cljs.main \
   -t node -d "${OUT}/out" -o "${OUT}/main.js" -c madek.app.main.output-redactor-test
-node "${OUT}/main.js"
+"${ROOT}/bin/with-mise" node "${OUT}/main.js"

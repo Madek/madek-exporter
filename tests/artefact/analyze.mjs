@@ -19,8 +19,8 @@ import {
   apiFamily,
   getField,
   hasOwn,
+  failedMadekEntryList,
   isMadekEntry,
-  madekStatusFailed,
   normalizeToken,
   parseHttpStatus,
   pathOfUrl,
@@ -363,23 +363,17 @@ function performanceWindow(entries) {
 }
 
 function failedMadekEntries(entries) {
-  if (!Array.isArray(entries)) return [];
-  const failed = [];
-  for (const entry of entries) {
-    if (!isMadekEntry(entry)) continue;
-    const status = pick(entry, KEY_ALIASES.status);
-    if (!madekStatusFailed(status)) continue;
+  return failedMadekEntryList(entries).map((entry) => {
     const headers = pick(entry, KEY_ALIASES.headers);
-    failed.push({
+    return {
       method: pick(entry, KEY_ALIASES.method) || 'GET',
-      status,
+      status: pick(entry, KEY_ALIASES.status),
       url: pick(entry, KEY_ALIASES.url) || '',
       ms: pick(entry, KEY_ALIASES.ms),
       server: headers && typeof headers === 'object' ? pick(headers, ['server', ':server']) : null,
       error: null,
-    });
-  }
-  return failed;
+    };
+  });
 }
 
 function digitCount(value) {

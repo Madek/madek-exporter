@@ -5,13 +5,48 @@
 
 import { isSet, markSet } from './edn.mjs';
 
+/** EDN value equality: unordered sets, ordered vectors, key-wise maps. */
+export function ednEqual(a, b) {
+  if (a === b) return true;
+  if (a == null || b == null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (isSet(a) || isSet(b)) {
+    return (
+      isSet(a) &&
+      isSet(b) &&
+      a.length === b.length &&
+      a.every((x) => b.some((y) => ednEqual(x, y)))
+    );
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((x, i) => ednEqual(x, b[i]))
+    );
+  }
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((k) => Object.prototype.hasOwnProperty.call(b, k) && ednEqual(a[k], b[k]))
+  );
+}
+
+function unionMembers(a, b) {
+  const out = [];
+  for (const member of [...a, ...b]) {
+    if (!out.some((x) => ednEqual(x, member))) out.push(member);
+  }
+  return markSet(out);
+}
+
 function isPlainObject(v) {
   return v != null && typeof v === 'object' && !Array.isArray(v);
 }
 
 export function deepMerge(a, b) {
   if (isSet(a) && isSet(b)) {
-    return markSet([...new Set([...a, ...b])]);
+    return unionMembers(a, b);
   }
   if (isPlainObject(a) && isPlainObject(b)) {
     const out = { ...a };
@@ -25,7 +60,7 @@ export function deepMerge(a, b) {
 
 function discardKey(m, k) {
   if (isSet(m)) {
-    return markSet(m.filter((member) => member !== k));
+    return markSet(m.filter((member) => !ednEqual(member, k)));
   }
   if (Array.isArray(m)) {
     const idx = Number(k);

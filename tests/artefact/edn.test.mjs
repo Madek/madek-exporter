@@ -35,3 +35,14 @@ test('patch removal follows patchin: nil add keeps remove, vectors drop the key,
   const kept = applyPatch(base, readEdn('[{:c {}} {:z 1}]'));
   assert.deepEqual(kept.c, { d: 1 });
 });
+
+test('set patches compare members structurally (maps, vectors, nested sets)', async () => {
+  const { applyPatch, ednEqual } = await import('./patch.mjs');
+  const base = readEdn('{:tags #{{:id 1} [1 2] #{1 2} "a"}}');
+  const removed = applyPatch(base, readEdn('[{:tags #{{:id 1} [1 2] #{2 1}}} {:z 1}]'));
+  assert.deepEqual([...removed.tags], ['a']);
+  const merged = applyPatch(base, readEdn('{:tags #{{:id 1} [1 2] #{2 1} {:id 2}}}'));
+  assert.equal(merged.tags.length, 5);
+  assert.equal(ednEqual(readEdn('{:a [1 #{1 2}]}'), readEdn('{:a [1 #{2 1}]}')), true);
+  assert.equal(ednEqual(readEdn('[1 2]'), readEdn('[2 1]')), false);
+});

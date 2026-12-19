@@ -103,13 +103,60 @@ export function isMadekEntry(entry) {
   return looksLikeMadekUrl(getField(entry, KEY_ALIASES.url));
 }
 
-/** True when any Madek (/api, /api-v2) entry failed (ERR, missing, or >= 400). */
-export function hasFailedMadekRequest(entries) {
-  return (
-    Array.isArray(entries) &&
-    entries.some(
-      (entry) =>
-        isMadekEntry(entry) && madekStatusFailed(getField(entry, KEY_ALIASES.status))
-    )
+function headerOf(entry, name) {
+  const headers = getField(entry, KEY_ALIASES.headers);
+  if (headers == null || typeof headers !== 'object') return null;
+  const wanted = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (normalizeToken(key) === wanted) return value == null ? null : String(value);
+  }
+  return null;
+}
+
+/** Bytes a successful response leaves the file with, from Content-Range/Length. */
+function coveredLength(entry) {
+  const range = /^\s*bytes\s+(\d+)-(\d+)\/(\d+|\*)\s*$/i.exec(headerOf(entry, 'content-range') || '');
+  if (range) return Number(range[2]) + 1;
+  const length = headerOf(entry, 'content-length');
+  return /^\d+$/.test(length || '') ? Number(length) : null;
+}
+
+/**
+ * A 416 whose Content-Range is `bytes` star-slash-N is the server confirming that a
+ * resume already holds all N bytes. It only counts as success when an earlier
+ * 200/206 for the same URL actually delivered up to byte N; any other 416 is a
+ * genuine failure.
+ */
+function verifiedEndOfFile(entries, index) {
+  const entry = entries[index];
+  const match = /^\s*bytes\s+\*\/(\d+)\s*$/i.exec(headerOf(entry, 'content-range') || '');
+  if (!match) return false;
+  const total = Number(match[1]);
+  const url = getField(entry, KEY_ALIASES.url);
+  for (let i = 0; i < index; i += 1) {
+    const prior = entries[i];
+    if (!isMadekEntry(prior) || getField(prior, KEY_ALIASES.url) !== url) continue;
+    const status = parseHttpStatus(getField(prior, KEY_ALIASES.status));
+    if (status.kind !== 'code' || ![200, 206].includes(status.code)) continue;
+    if (coveredLength(prior) === total) return true;
+  }
+  return false;
+}
+
+/** Madek (/api, /api-v2) entries that failed (ERR, missing, >= 400), minus verified EOF 416s. */
+export function failedMadekEntryList(entries) {
+  if (!Array.isArray(entries)) return [];
+  return entries.filter(
+    (entry, index) =>
+      isMadekEntry(entry) &&
+      madekStatusFailed(getField(entry, KEY_ALIASES.status)) &&
+      !(
+        parseHttpStatus(getField(entry, KEY_ALIASES.status)).code === 416 &&
+        verifiedEndOfFile(entries, index)
+      )
   );
+}
+
+export function hasFailedMadekRequest(entries) {
+  return failedMadekEntryList(entries).length > 0;
 }
