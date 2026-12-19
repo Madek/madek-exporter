@@ -17,7 +17,15 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { hasFailedMadekRequest } from './requests.mjs';
-import { loadRepoEnv, redactSecrets, redactText, currentSecrets } from './load-env.mjs';
+import {
+  createStreamRedactor,
+  currentSecrets,
+  isTextLogName,
+  loadRepoEnv,
+  redactSecrets,
+  redactText,
+  scrubTextLogs,
+} from './load-env.mjs';
 import {
   makeJvmClient,
   waitForPort,
@@ -436,6 +444,18 @@ function pipeRedactedToLog(stream, logFile) {
   const flush = () => appendElectronLog(logFile, redactor.flush());
   stream.once('end', flush);
   stream.once('close', flush);
+}
+
+// The packaged app keeps appending to user-data/logs (app.log, app.log.1) while it
+// stays open for inspection, so scrub them for as long as this process lives.
+function startAppLogScrubber(userDataDir) {
+  const logsDir = path.join(userDataDir, 'logs');
+  const timer = setInterval(() => scrubTextLogs(logsDir), 1000);
+  timer.unref();
+  return () => {
+    clearInterval(timer);
+    scrubTextLogs(logsDir);
+  };
 }
 
 async function launchPackagedApp({ appBin, userDataDir, jvmPort, password, logFile }) {
@@ -1159,6 +1179,7 @@ async function main() {
   const failures = [];
   let thrown = null;
 
+  const stopLogScrubber = startAppLogScrubber(userDataDir);
   try {
     log(`launching packaged app via Playwright: ${appBin}`);
     ({ app, page } = await launchPackagedApp({
@@ -1364,6 +1385,7 @@ async function main() {
     while (await jvmListening(port)) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
+    stopLogScrubber();
     process.exitCode = failed || thrown || isPauseRequested() ? 1 : 0;
     return;
   }
@@ -1372,6 +1394,7 @@ async function main() {
   } else {
     await client.request('/shutdown', { method: 'POST' }).catch(() => {});
   }
+  stopLogScrubber();
 
   if (thrown) throw thrown;
   if (failed) {
@@ -1410,7 +1433,7 @@ function redactRunDir(runDir) {
         walk(p);
         continue;
       }
-      if (st.isFile() && /\.(log|txt)(\.\d+)?$/.test(name)) {
+      if (st.isFile() && isTextLogName(name)) {
         try {
           fs.writeFileSync(p, redactText(fs.readFileSync(p, 'utf8'), secrets), 'utf8');
         } catch {

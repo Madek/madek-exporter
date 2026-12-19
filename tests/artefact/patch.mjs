@@ -54,29 +54,19 @@ export function dissocIn(m, keys) {
   return copy;
 }
 
-function removePaths(remove, prefix = []) {
-  if (remove == null) return [];
-  if (isPlainObject(remove)) {
-    const paths = [];
-    for (const [k, v] of Object.entries(remove)) {
-      if (isPlainObject(v) || Array.isArray(v)) {
-        const nested = removePaths(v, prefix.concat(k));
-        if (nested.length) paths.push(...nested);
-        else paths.push(prefix.concat(k));
-      } else {
-        paths.push(prefix.concat(k));
-      }
-    }
-    return paths;
+/** Mirrors patchin `paths`: sets list members, maps list key paths, else nil. */
+function removePaths(remove) {
+  if (isSet(remove)) return remove.map((k) => [k]);
+  if (!isPlainObject(remove)) return null;
+  const paths = [];
+  for (const [k, v] of Object.entries(remove)) {
+    for (const tail of removePaths(v) ?? [[]]) paths.push([k, ...tail]);
   }
-  if (Array.isArray(remove)) {
-    return remove.map((k) => prefix.concat(k));
-  }
-  return [];
+  return paths;
 }
 
 export function strip(m, remove) {
-  return removePaths(remove).reduce((acc, path) => dissocIn(acc, path), m);
+  return (removePaths(remove) ?? []).reduce((acc, path) => dissocIn(acc, path), m);
 }
 
 /**
@@ -91,6 +81,6 @@ export function applyPatch(m, patchData) {
     return patchData[0];
   }
   const [remove, add] = patchData;
-  if (add === undefined) return remove;
+  if (add == null || add === false) return remove;
   return deepMerge(strip(m, remove), add);
 }

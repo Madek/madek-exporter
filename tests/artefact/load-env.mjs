@@ -149,3 +149,29 @@ export function currentSecrets() {
     process.env.MADEK_JVM_PASSWORD,
   ].filter(Boolean);
 }
+
+/** `app.log`, rotated `app.log.1`, `*.txt`. */
+export function isTextLogName(name) {
+  return /\.(log|txt)(\.\d+)?$/.test(name);
+}
+
+/** Redact every text log directly inside `dir`, rewriting only changed files. */
+export function scrubTextLogs(dir, secrets = currentSecrets()) {
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!isTextLogName(name)) continue;
+    const p = path.join(dir, name);
+    try {
+      const before = fs.readFileSync(p, 'utf8');
+      const after = redactText(before, secrets);
+      if (after !== before) fs.writeFileSync(p, after, 'utf8');
+    } catch {
+      /* file rotated or vanished */
+    }
+  }
+}

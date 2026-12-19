@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { createStreamRedactor, loadRepoEnv, redactText } from './load-env.mjs';
+import { createStreamRedactor, loadRepoEnv, redactText, scrubTextLogs } from './load-env.mjs';
 import { hasFailedMadekRequest } from './requests.mjs';
 import { downloadFinishedForTarget } from './sente.mjs';
 import { DEFAULT_JVM_REQUEST_TIMEOUT_MS, makeJvmClient } from './jvm.mjs';
@@ -189,4 +189,16 @@ test('stream redactor catches secrets split across chunks and flushes the rest',
     }
   }
   assert.equal(redactor.push('plain text') + redactor.flush(), 'plain text');
+});
+
+test('scrubTextLogs redacts app.log and the rotated app.log.1 in place', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artefact-logs-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const secret = 'jvm-secret-value';
+  for (const name of ['app.log', 'app.log.1']) fs.writeFileSync(path.join(dir, name), `x ${secret}\n`);
+  fs.writeFileSync(path.join(dir, 'keep.json'), secret);
+  scrubTextLogs(dir, [secret]);
+  assert.equal(fs.readFileSync(path.join(dir, 'app.log'), 'utf8'), 'x ***redacted***\n');
+  assert.equal(fs.readFileSync(path.join(dir, 'app.log.1'), 'utf8'), 'x ***redacted***\n');
+  assert.equal(fs.readFileSync(path.join(dir, 'keep.json'), 'utf8'), secret);
 });

@@ -21,3 +21,17 @@ test('patches keep set semantics', async () => {
     ['a', 'b', 'c']
   );
 });
+
+test('patch removal follows patchin: nil add keeps remove, vectors drop the key, {} removes nothing', async () => {
+  const { applyPatch } = await import('./patch.mjs');
+  const base = readEdn('{:a 1 :b [1 2] :c {:d 1} :tags #{"a" "b"}}');
+  assert.deepEqual(
+    [...applyPatch(base, readEdn('[{:tags #{"a"}} nil]')).tags],
+    ['a']
+  );
+  const dropped = applyPatch(base, readEdn('[{:b [0]} {:z 1}]'));
+  assert.equal('b' in dropped, false);
+  assert.equal(dropped.z, 1);
+  const kept = applyPatch(base, readEdn('[{:c {}} {:z 1}]'));
+  assert.deepEqual(kept.c, { d: 1 });
+});
