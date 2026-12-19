@@ -194,6 +194,22 @@
                   :speaking true}
                  (resolve-entity-url/resolve-url entry-speaking-url)))))
 
+      (testing "v2 I/O error still tries v1 entity endpoint before HTML"
+        (with-redefs [request-log/http-get
+                      (fn [url _opts]
+                        (cond
+                          (string/includes? url "/api-v2/custom_urls/")
+                          (throw (java.io.IOException. "connection reset"))
+
+                          (string/includes? url (str "/api/media-entries/" entry-speaking))
+                          {:status 200
+                           :body (cheshire/generate-string {:id entry-uuid})}
+
+                          :else
+                          (throw (ex-info "unexpected url" {:url url}))))]
+          (is (= entry-uuid
+                 (:entity-id (resolve-entity-url/resolve-url entry-speaking-url))))))
+
       (testing "speaking entry falls back to HTML og:url when API misses"
         (with-redefs [request-log/http-get
                       (fn [url _opts]

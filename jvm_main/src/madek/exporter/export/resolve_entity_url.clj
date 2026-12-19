@@ -341,22 +341,6 @@
           :else
           nil)))))
 
-(defn- resolve-uuid-via-api
-  "API lookup; Cloudflare on one endpoint falls through to the next."
-  [slug entity-type]
-  (let [cf-status (atom nil)
-        try-one (fn [f]
-                  (try
-                    (f)
-                    (catch clojure.lang.ExceptionInfo e
-                      (if (:cloudflare (ex-data e))
-                        (do (reset! cf-status (:status (ex-data e))) nil)
-                        (throw e)))))]
-    (or (try-one #(resolve-via-api-v2-custom-url slug entity-type))
-        (try-one #(resolve-via-api-entity slug entity-type))
-        (when-let [st @cf-status]
-          (throw-cloudflare! st)))))
-
 ;;; HTML fallback #############################################################
 
 (defn- fetch-html [url]
@@ -469,8 +453,9 @@
          :entity-type entity-type
          :speaking false}
         (let [html-step #(resolve-uuid-from-html-page url entity-type)
-              api-step #(resolve-uuid-via-api entity-id entity-type)
-              steps [api-step html-step]
+              v2-step #(resolve-via-api-v2-custom-url entity-id entity-type)
+              v1-step #(resolve-via-api-entity entity-id entity-type)
+              steps [v2-step v1-step html-step]
               outcome (reduce
                        (fn [acc step]
                          (if (:uuid acc)

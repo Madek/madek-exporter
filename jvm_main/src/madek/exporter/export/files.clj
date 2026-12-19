@@ -364,6 +364,12 @@
                     (finally
                       (close-stream-body! response)))
            written' (file-byte-count path)
+           _ (when (or (and this-copy (:copied result) (> (:copied result) this-copy))
+                       (and file-total (> written' file-total)))
+               (.delete (io/file path))
+               (throw (ex-info "data-stream body exceeds advertised length"
+                               {:path path :written written' :total file-total
+                                :copied (:copied result) :expected this-copy})))
            truncated? (or (:truncated? result)
                           (and file-total (< written' file-total)))]
        (cond

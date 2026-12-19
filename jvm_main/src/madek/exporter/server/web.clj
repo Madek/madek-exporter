@@ -313,9 +313,10 @@
 
 (defonce download-future (atom nil))
 
-(defonce ^:private download-lifecycle-lock
-  "Serializes stop/start so a stale schema completion cannot replace a newer
-  download future between generation check and installation."
+(defonce ^{:private true
+           :doc "Serializes stop/start so a stale schema completion cannot replace a newer
+  download future between generation check and installation."}
+  download-lifecycle-lock
   (Object.))
 
 (def ^:private download-stop-await-ms 5000)
@@ -534,7 +535,7 @@
                                                             (assoc-in db [:download :download-finished] true)
                                                             db)))]
                            (when (timing-owned-by? previous gen)
-                             (notify-download-ui!))))))))]
+                             (notify-download-ui!)))))))))]
         (reset! owned f)
         (reset! download-future f)
         f))))
@@ -559,7 +560,9 @@
      (stop-download-work!)
      (let [;; Generation from the reset swap itself — never re-read afterward,
            ;; or a concurrent restart can make this request adopt the newer token.
-           gen (reset-download-progress!)
+           gen (let [g (reset-download-progress!)]
+                 (reset! gen* g)
+                 g)
            id (-> @state/db :download :entity :uuid)
            target-dir (-> @state/db :download :target-directory)
            recursive? (-> @state/db :download :recursive not not)
@@ -570,7 +573,6 @@
            api-mode (api/current-mode)
            runs (api/export-runs base-url target-dir api-mode)
            http-options (state/connection-http-options)]
-       (reset! gen* gen)
        (info "download" {:api-mode api-mode
                          :suggested-url (get-in @state/db [:connection :suggested-url])
                          :runs (mapv #(select-keys % [:label :transport :target-dir :entry-point])

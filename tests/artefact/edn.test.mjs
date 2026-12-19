@@ -10,3 +10,14 @@ test('namespace maps expand only unqualified keyword and symbol keys', () => {
   );
   assert.deepEqual(readEdn('#:madek{:db 1}'), readEdn('{:madek/db 1}'));
 });
+
+test('patches keep set semantics', async () => {
+  const { applyPatch } = await import('./patch.mjs');
+  const base = readEdn('{:tags #{"a" "b"}}');
+  const patch = readEdn('[{:tags #{"a"}} {:tags #{"c"}}]');
+  assert.deepEqual([...applyPatch(base, patch).tags].sort(), ['b', 'c']);
+  assert.deepEqual(
+    [...applyPatch(base, readEdn('{:tags #{"c"}}')).tags].sort(),
+    ['a', 'b', 'c']
+  );
+});

@@ -354,3 +354,22 @@
                (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path))))))
         (finally
           (.delete (io/file path)))))))
+
+(deftest oversized-resumed-body-is-rejected
+  (let [path (tmp-path)
+        first-bytes (byte-array (take 10 payload))
+        first (stream-response 200 first-bytes
+                               {"content-length" (str (alength payload))})
+        oversized (stream-response
+                   206
+                   (byte-array (range 20))
+                   {"content-range" (str "bytes 10-" (dec (alength payload))
+                                         "/" (alength payload))})]
+    (try
+      (reset! state/db {:download {:cancel-requested false
+                                   :download-generation 1}})
+      (is (thrown-with-msg?
+           clojure.lang.ExceptionInfo #"exceeds advertised length"
+           (files/save-http-stream! first path nil (fn [_] oversized))))
+      (finally
+        (.delete (io/file path))))))

@@ -1,8 +1,20 @@
 /**
  * Minimal EDN reader for Sente 1.11's default :edn packer.
  * Keywords become strings without the leading colon (matching JVM JSON).
- * Sets and lists become arrays. Tagged #uuid / #inst become strings.
+ * Lists become arrays; sets become arrays marked with `EDN_SET` so patches can
+ * keep set semantics. Tagged #uuid / #inst become strings.
  */
+
+export const EDN_SET = Symbol('edn-set');
+
+export function markSet(items) {
+  Object.defineProperty(items, EDN_SET, { value: true, enumerable: false });
+  return items;
+}
+
+export function isSet(v) {
+  return Array.isArray(v) && v[EDN_SET] === true;
+}
 
 function isWs(ch) {
   return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === ',' || ch === '\f';
@@ -238,7 +250,7 @@ class Reader {
     this.i += 1;
     if (this.peek() === '{') {
       const items = this.readSeq('}', true);
-      return items;
+      return markSet([...new Set(items)]);
     }
     if (this.peek() === '"') {
       return this.readString();

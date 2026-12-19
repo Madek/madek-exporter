@@ -3,11 +3,16 @@
  * A patch is [discards additions] or [replacement] for a full swap.
  */
 
+import { isSet, markSet } from './edn.mjs';
+
 function isPlainObject(v) {
   return v != null && typeof v === 'object' && !Array.isArray(v);
 }
 
 export function deepMerge(a, b) {
+  if (isSet(a) && isSet(b)) {
+    return markSet([...new Set([...a, ...b])]);
+  }
   if (isPlainObject(a) && isPlainObject(b)) {
     const out = { ...a };
     for (const [k, v] of Object.entries(b)) {
@@ -19,6 +24,9 @@ export function deepMerge(a, b) {
 }
 
 function discardKey(m, k) {
+  if (isSet(m)) {
+    return markSet(m.filter((member) => member !== k));
+  }
   if (Array.isArray(m)) {
     const idx = Number(k);
     if (!Number.isInteger(idx)) return m;
