@@ -90,31 +90,39 @@
 
 (defn- parse-content-range
   "Parse `Content-Range: bytes start-end/total` (total may be `*`).
-  Returns `{:start :end :total}` with `:total` nil when unknown."
+  Returns `{:start :end :total}` with `:total` nil when unknown, or nil when
+  the header is malformed: reversed range or an end outside the declared total."
   [response]
   (when-let [raw (header-ci (:headers response) "content-range")]
     (when-let [[_ start end total]
                (re-find #"(?i)bytes\s+(\d+)-(\d+)/(\d+|\*)" (str raw))]
       (try
-        {:start (Long/parseLong start)
-         :end (Long/parseLong end)
-         :total (when-not (= total "*") (Long/parseLong total))}
+        (let [start (Long/parseLong start)
+              end (Long/parseLong end)
+              total (when-not (= total "*") (Long/parseLong total))]
+          (when (and (<= start end) (or (nil? total) (< end total)))
+            {:start start :end end :total total}))
+        (catch Exception _ nil)))))
+
+(defn- unsatisfied-range-total
+  "Total of a `Content-Range: bytes */total` header (the only form a 416 may
+  use to confirm completion), or nil."
+  [response]
+  (when-let [raw (header-ci (:headers response) "content-range")]
+    (when-let [[_ total] (re-find #"(?i)^\s*bytes\s+\*/(\d+)\s*$" (str raw))]
+      (try
+        (Long/parseLong total)
         (catch Exception _ nil)))))
 
 (defn- header-content-range-total [response]
   (or (:total (parse-content-range response))
-      (when-let [raw (header-ci (:headers response) "content-range")]
-        (when-let [[_ total] (re-find #"(?i)bytes\s+\*/(\d+)\s*$" (str raw))]
-          (try
-            (Long/parseLong total)
-            (catch Exception _ nil))))))
+      (unsatisfied-range-total response)))
 
 (defn- content-range-matches-written?
-  "True when a 206 body's Content-Range starts at `written`."
+  "True when a 206 body's (well-formed) Content-Range starts at `written`."
   [response written]
-  (when-let [{:keys [start total]} (parse-content-range response)]
-    (and (= start written)
-         (or (nil? total) (>= total written)))))
+  (when-let [{:keys [start]} (parse-content-range response)]
+    (= start written)))
 
 (defn- cancelled-error? [e]
   (or (= :download-cancelled (:type (ex-data e)))
@@ -276,7 +284,7 @@
   "True for `416 Content-Range: bytes */total` where total equals `written`."
   [response written]
   (and (= 416 (:status response))
-       (= written (header-content-range-total response))))
+       (= written (unsatisfied-range-total response))))
 
 (defn- conflicting-total?
   "True when the response advertises an explicit Content-Range total that

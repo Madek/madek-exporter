@@ -564,3 +564,44 @@
       (finally
         (.delete (io/file path))
         (perf-log/clear!)))))
+
+(deftest malformed-206-ranges-rewrite-instead-of-appending
+  (doseq [[label range-header] [["reversed range" "bytes 10-9/27"]
+                                ["end beyond total" "bytes 10-30/27"]]]
+    (testing label
+      (let [path (tmp-path)
+            n (alength payload)
+            first (stream-response 200 (byte-array (take 10 payload))
+                                   {"content-length" (str n)})
+            bad-206 (stream-response 206 (byte-array (drop 10 payload))
+                                     {"content-range" range-header
+                                      "content-length" (str (- n 10))})
+            full (stream-response 200 payload {"content-length" (str n)})
+            calls (atom [])
+            refetch! (fn [headers]
+                       (swap! calls conj headers)
+                       (if (get headers "Range") bad-206 full))]
+        (try
+          (reset! state/db {:download {:cancel-requested false
+                                       :download-generation 1}})
+          (is (= n (files/save-http-stream! first path nil refetch!)))
+          (is (some nil? @calls) "malformed 206 triggers a full rewrite")
+          (is (= (seq payload)
+                 (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path))))))
+          (finally
+            (.delete (io/file path))))))))
+
+(deftest ordinary-range-416-is-not-accepted-as-eof
+  (let [path (tmp-path)
+        first (stream-response 200 (byte-array (take 10 payload))
+                               {"content-length" "27"})
+        refetch! (fn [_] {:status 416 :headers {"content-range" "bytes 0-9/10"}
+                          :body (ByteArrayInputStream. (byte-array 0))})]
+    (try
+      (reset! state/db {:download {:cancel-requested false
+                                   :download-generation 1}})
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"retries exhausted"
+                            (files/save-http-stream! first path nil refetch!))
+          "bytes 0-9/10 is not `bytes */N`, so 10 saved bytes must not count as complete")
+      (finally
+        (.delete (io/file path))))))

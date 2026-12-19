@@ -49,6 +49,18 @@ function applySenteEvents(state, events) {
   }
 }
 
+/** Unwrapped Sente package for `[:chsk/ws-pong]`, the reply newer Sente clients send to a server ping. */
+export const WS_PONG = '-[:chsk/ws-pong]';
+
+/** The pong to send for a packed server ping, or null for any other message. */
+export function wsPongFor(packed) {
+  try {
+    return unpackSente(packed).clj === 'chsk/ws-ping' ? WS_PONG : null;
+  } catch {
+    return null;
+  }
+}
+
 function handlePacked(state, packed) {
   const { clj } = unpackSente(packed);
   if (isHandshake(clj)) {
@@ -178,6 +190,8 @@ export async function connectSente(opts) {
       ws.addEventListener('message', (ev) => {
         packedFromMessage(ev)
           .then((packed) => {
+            const pong = wsPongFor(packed);
+            if (pong && ws.readyState === WebSocket.OPEN) ws.send(pong);
             handlePacked(state, packed);
             if (state.handshake) {
               clearTimeout(timer);

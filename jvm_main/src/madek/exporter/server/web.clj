@@ -317,7 +317,7 @@
            :doc "Serializes stop/start so a stale schema completion cannot replace a newer
   download future between generation check and installation."}
   download-lifecycle-lock
-  (Object.))
+  control/lifecycle-lock)
 
 (def ^:private download-stop-await-ms 5000)
 

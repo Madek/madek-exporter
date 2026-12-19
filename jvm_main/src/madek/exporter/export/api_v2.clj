@@ -9,6 +9,7 @@
    [madek.exporter.api :as api]
    [madek.exporter.api-v2 :as api-v2]
    [madek.exporter.export :as export]
+   [madek.exporter.export.control :as control]
    [madek.exporter.export.files :as files]
    [madek.exporter.export.index-html :as index-html]
    [madek.exporter.export.meta-data :as meta-data]
@@ -292,8 +293,10 @@
 (defn download-meta-data-schema
   [base-url http-opts target-dir]
   (let [path (str target-dir File/separator "meta-data_schema.json")
+        _ (control/ensure-not-cancelled!)
         keys (api-v2/meta-keys base-url http-opts)
         by-vocab (group-by #(str (:vocabulary_id %)) keys)
+        _ (control/ensure-not-cancelled!)
         schema {:vocabularies
                 (->> (api-v2/vocabularies base-url http-opts)
                      (map (fn [vocab]
@@ -302,6 +305,9 @@
                                    (->> (get by-vocab (str (:id vocab)) [])
                                         (sort-by #(or (:position %) 0))
                                         vec))))
-                     vec)}]
-    (io/make-parents path)
-    (spit path (cheshire/generate-string schema {:pretty true}))))
+                     vec)}
+        content (cheshire/generate-string schema {:pretty true})]
+    (control/run-if-current!
+     (fn []
+       (io/make-parents path)
+       (spit path content)))))

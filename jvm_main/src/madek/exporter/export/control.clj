@@ -29,3 +29,16 @@
                  (not= *download-generation* (current-generation))))
     (throw (ex-info "Download cancelled by user"
                     {:type :download-cancelled}))))
+
+(defonce lifecycle-lock
+  ;; Serializes stop/restart transitions with generation-checked side effects.
+  (Object.))
+
+(defn run-if-current!
+  "Run `f` holding the lifecycle lock, but only while this worker is neither
+  cancelled nor superseded. Stop/restart bump the generation under the same
+  lock, so a stale worker cannot write after a newer run took over."
+  [f]
+  (locking lifecycle-lock
+    (ensure-not-cancelled!)
+    (f)))

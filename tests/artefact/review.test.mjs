@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createStreamRedactor, loadRepoEnv, redactText } from './load-env.mjs';
 import { downloadDurationMs, hasFailedMadekRequest } from './requests.mjs';
 import http from 'node:http';
-import { downloadFinishedForTarget } from './sente.mjs';
+import { WS_PONG, downloadFinishedForTarget, wsPongFor } from './sente.mjs';
 import { DEFAULT_JVM_REQUEST_TIMEOUT_MS, makeJvmClient } from './jvm.mjs';
 
 test('dotenv preserves empty values and loads absent values', (t) => {
@@ -265,3 +265,11 @@ test(
     }
   }
 );
+
+test('server ws-ping is answered with a ws-pong, other messages are not', () => {
+  assert.equal(wsPongFor('-:chsk/ws-ping'), WS_PONG);
+  assert.equal(WS_PONG, '-[:chsk/ws-pong]');
+  assert.equal(wsPongFor('-[:madek/db {}]'), null);
+  assert.equal(wsPongFor('-[:chsk/handshake [nil nil nil true]]'), null);
+  assert.equal(wsPongFor(''), null);
+});
