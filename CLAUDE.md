@@ -34,10 +34,16 @@ Do not ship a release tip whose notes omit the commits under it, or whose `relea
 
 When the user asks to fix review feedback and push:
 
-1. Fix commits first, then `bundle exec ./bin/update-releases`, then `Release <version>` as HEAD (see above).
-2. Run `bash bin/test-login` (the offline suite used by `npm test` and CI) before pushing; every new test file or namespace must be listed there.
-3. Push the PR branch (`git push`; plain push, no force unless the user asks).
-4. Request a fresh Copilot review. `gh pr edit --add-reviewer` does not register for the Copilot bot, so use the GraphQL mutation with the bot's node ID (verify it shows up under `reviewRequests`):
+1. Read the review: `gh api repos/Madek/madek-exporter/pulls/<pr>/reviews/<review-id>` and `.../pulls/<pr>/comments` (filter by `pull_request_review_id`). Pick the latest review by `submitted_at`, not by list index. Items listed as "open" that were already fixed locally stay listed until the fix is pushed.
+2. **Resolve every issue the review lists, new and old.** The summary ("N open issues") carries older items over until the bot re-checks them, so the "New" ones are not all there is.
+   - Take the count N from the summary and account for every item, inline comment or not.
+   - Verify each item, new or carried over, against the current code (reproduce the reported example or inspect the cited lines) and fix it if the concern still holds. Fix the whole concern, not only the cited line (for example, every place a secret can be persisted, not just one file).
+   - Add or extend a test for each fix, and describe it in `releases.yml`.
+   - Report back one line per listed issue (fixed / already fixed in `<commit>` / not applicable, with reason) so the count adds up to N.
+3. Fix commits first, then `bundle exec ./bin/update-releases`, then `Release <version>` as HEAD (see above).
+4. Run `bash bin/test-login` (the offline suite used by `npm test` and CI) before pushing; every new test file or namespace must be listed there. `node --check` does not catch missing imports, so also lint changed `.mjs` files for undefined names.
+5. Push the PR branch (`git push`; plain push, no force unless the user asks).
+6. Request a fresh Copilot review. `gh pr edit --add-reviewer` does not register for the Copilot bot, so use the GraphQL mutation with the bot's node ID (verify it shows up under `reviewRequests`):
 
    ```zsh
    PRID=$(gh pr view <pr-number> --json id --jq .id)
@@ -45,4 +51,3 @@ When the user asks to fix review feedback and push:
    ```
 
    (`BOT_kgDOCnlnWA` is `copilot-pull-request-reviewer`; it is the `user.node_id` on its reviews.)
-5. Read review feedback with `gh api repos/Madek/madek-exporter/pulls/<pr>/reviews/<review-id>` and `.../pulls/<pr>/comments` (filter by `pull_request_review_id`). Items listed as "open" that were already fixed locally stay listed until the fix is pushed.
