@@ -29,3 +29,19 @@ For user-visible or testable changes that ship in a release:
 3. Include the updated `releases.yml` and regenerated files in the **`Release <version>`** commit (after the fix commits).
 
 Do not ship a release tip whose notes omit the commits under it, or whose `releases.json` does not match `releases.yml`.
+
+## Pushing and Copilot review (PR branches)
+
+When the user asks to fix review feedback and push:
+
+1. Fix commits first, then `bundle exec ./bin/update-releases`, then `Release <version>` as HEAD (see above).
+2. Run `bash bin/test-login` (the offline suite used by `npm test` and CI) before pushing; every new test file or namespace must be listed there.
+3. Push the PR branch (`git push`; plain push, no force unless the user asks).
+4. Request a fresh Copilot review:
+
+   ```zsh
+   gh pr edit <pr-number> --add-reviewer "copilot-pull-request-reviewer[bot]"
+   ```
+
+   If that fails, request it from the PR's Reviewers menu in the GitHub UI.
+5. Read review feedback with `gh api repos/Madek/madek-exporter/pulls/<pr>/reviews/<review-id>` and `.../pulls/<pr>/comments` (filter by `pull_request_review_id`). Items listed as "open" that were already fixed locally stay listed until the fix is pushed.
