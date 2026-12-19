@@ -262,9 +262,25 @@
       (throw e)))
   (ensure-not-cancelled!))
 
+(defn- exception-response
+  "HTTP response carried by a client exception (api-v2 `:status`/`:headers`,
+  or a clj-http style `:object`), or nil."
+  [e]
+  (let [d (ex-data e)
+        r (if (map? (:object d)) (:object d) d)]
+    (when (and (integer? (:status r)) (map? (:headers r)))
+      r)))
+
+(defn- range-not-satisfiable-complete?
+  "True for `416 Content-Range: bytes */total` where total equals `written`."
+  [response written]
+  (and (= 416 (:status response))
+       (= written (header-content-range-total response))))
+
 (defn- resume-stream-response!
   "GET the remainder with Range. Retries failed resume requests without
-  recopying a closed body. Returns `{:response :attempt :rewrite?}`.
+  recopying a closed body. Returns `{:response :attempt :rewrite?}`, or
+  `{:complete? true}` when the server answers `416 bytes */written`.
   A 206 is appended only when Content-Range starts at `written`; otherwise
   the body is closed and a full rewrite is attempted."
   [refetch! path written attempt]
@@ -276,8 +292,14 @@
     (let [next (try
                  (refetch! {"Range" (str "bytes=" written "-")})
                  (catch Exception e
-                   (if (or (cancelled-error? e) (interrupt-error? e))
+                   (cond
+                     (or (cancelled-error? e) (interrupt-error? e))
                      (throw e)
+
+                     (range-not-satisfiable-complete? (exception-response e) written)
+                     (exception-response e)
+
+                     :else
                      (do (logging/warn "data-stream resume request failed"
                                        {:path path :attempt (inc attempt)
                                         :error (.getMessage e)})
@@ -286,6 +308,10 @@
         (recur (inc attempt))
         (let [next-status (:status next)]
           (cond
+            (range-not-satisfiable-complete? next written)
+            (do (close-stream-body! next)
+                {:complete? true})
+
             (and (= 206 next-status)
                  (content-range-matches-written? next written))
             {:response next :attempt (inc attempt) :rewrite? false}
@@ -402,13 +428,26 @@
                          {:path path :written written' :total file-total
                           :attempt (inc attempt) :error (some-> (:error result) .getMessage)})
            (let [resumed (resume-stream-response! refetch! path written' attempt)]
-             (recur (:response resumed)
-                    (if (:rewrite? resumed) 0 written')
-                    (:attempt resumed)
-                    (:rewrite? resumed)
-                    ;; Keep known-total across rewrite; stream-copy-lengths
-                    ;; replaces it only when the new response advertises length.
-                    known-total'))))))))
+             (cond
+               (and (:complete? resumed)
+                    (or (nil? known-total') (= known-total' written')))
+               (do
+                 (when on-progress
+                   (on-progress written' written'))
+                 written')
+
+               (:complete? resumed)
+               (throw (ex-info "data-stream 416 total contradicts the known length"
+                               {:path path :written written' :total known-total'}))
+
+               :else
+               (recur (:response resumed)
+                      (if (:rewrite? resumed) 0 written')
+                      (:attempt resumed)
+                      (:rewrite? resumed)
+                      ;; Keep known-total across rewrite; stream-copy-lengths
+                      ;; replaces it only when the new response advertises length.
+                      known-total')))))))))
 
 ;### DL Previews ##############################################################
 

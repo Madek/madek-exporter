@@ -240,7 +240,7 @@
                          (when status (str " (HTTP " status ")"))
                          (when-let [msg (not-empty (error-body (:body response)))]
                            (str ": " msg)))
-                    {:status status :path path}))))
+                    {:status status :path path :headers (:headers response)}))))
 
 (defn- parse-json-body [body]
   (cond

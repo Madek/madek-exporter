@@ -435,3 +435,50 @@
                (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path))))))
         (finally
           (.delete (io/file path)))))))
+
+(defn- no-length-first-response [first-bytes]
+  (let [pos (atom 0)]
+    {:status 200
+     :headers {}
+     :body (proxy [java.io.InputStream] []
+             (read
+               ([] -1)
+               ([^bytes buf] (.read this buf 0 (alength buf)))
+               ([^bytes buf off len]
+                (if (>= @pos (alength first-bytes))
+                  (throw (SocketTimeoutException. "read timed out"))
+                  (let [n (min len (- (alength first-bytes) @pos))]
+                    (System/arraycopy first-bytes @pos buf off n)
+                    (swap! pos + n)
+                    n)))))}))
+
+(deftest range-not-satisfiable-with-matching-total-completes
+  (doseq [style [:returned :thrown-api-v2 :thrown-clj-http]]
+    (testing (name style)
+      (let [path (tmp-path)
+            n (alength payload)
+            first (no-length-first-response (byte-array (take 10 payload)))
+            mid (stream-response 206 (byte-array (drop 10 payload))
+                                 {"content-range" (str "bytes 10-" (dec n) "/*")})
+            r416-headers {"content-range" (str "bytes */" n)}
+            calls (atom 0)
+            refetch! (fn [_]
+                       (case (swap! calls inc)
+                         1 mid
+                         2 (case style
+                             :returned {:status 416 :headers r416-headers
+                                        :body (ByteArrayInputStream. (byte-array 0))}
+                             :thrown-api-v2 (throw (ex-info "416" {:status 416
+                                                                   :headers r416-headers}))
+                             :thrown-clj-http (throw (ex-info "416"
+                                                              {:object {:status 416
+                                                                        :headers r416-headers}})))))]
+        (try
+          (reset! state/db {:download {:cancel-requested false
+                                       :download-generation 1}})
+          (is (= n (files/save-http-stream! first path nil refetch!)))
+          (is (= 2 @calls))
+          (is (= (seq payload)
+                 (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path))))))
+          (finally
+            (.delete (io/file path))))))))
