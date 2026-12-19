@@ -664,3 +664,26 @@
         (is (some? e))
         (is (= 416 (:status (ex-data e))))
         (is (= {"content-range" "bytes */27"} (:headers (ex-data e))))))))
+
+(deftest malformed-content-range-with-trailing-garbage-is-rejected
+  (let [path (tmp-path)
+        n (alength payload)
+        first (stream-response 200 (byte-array (take 10 payload))
+                               {"content-length" (str n)})
+        garbage (stream-response 206 (byte-array (drop 10 payload))
+                                 {"content-range" (str "bytes 10-" (dec n) "/" n "garbage")
+                                  "content-length" (str (- n 10))})
+        full (stream-response 200 payload {"content-length" (str n)})
+        calls (atom [])
+        refetch! (fn [headers]
+                   (swap! calls conj headers)
+                   (if (get headers "Range") garbage full))]
+    (try
+      (reset! state/db {:download {:cancel-requested false
+                                   :download-generation 1}})
+      (is (= n (files/save-http-stream! first path nil refetch!)))
+      (is (some nil? @calls) "a malformed Content-Range triggers a full rewrite")
+      (is (= (seq payload)
+             (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path))))))
+      (finally
+        (.delete (io/file path))))))

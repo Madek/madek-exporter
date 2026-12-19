@@ -270,16 +270,24 @@ export async function connectSente(opts) {
     if (state.closed || recovering) return;
     recovering = true;
     log('Sente WebSocket closed unexpectedly; continuing over AJAX long-poll');
+    let backoff = 250;
     try {
-      state.handshake = null;
-      const ajax = await startAjax();
-      if (state.closed) {
-        await ajax.close();
-      } else {
-        closer = ajax;
+      while (!state.closed) {
+        try {
+          state.handshake = null;
+          const ajax = await startAjax();
+          if (state.closed) await ajax.close();
+          else closer = ajax;
+          return;
+        } catch (err) {
+          if (state.closed) return;
+          log(`Sente AJAX recovery failed, retrying: ${err.message || err}`);
+          await sleep(backoff);
+          backoff = Math.min(backoff * 2, 4_000);
+        }
       }
-    } catch (err) {
-      log(`Sente AJAX recovery failed: ${err.message || err}`);
+    } finally {
+      recovering = false;
     }
   }
 
@@ -309,6 +317,9 @@ export async function connectSente(opts) {
       return state.transport;
     },
     async close() {
+      // closer may still be the WebSocket while AJAX recovery is handshaking.
+      state.closed = true;
+      abortActiveAjax();
       await closer.close();
     },
   };

@@ -320,3 +320,89 @@ test('Sente client keeps following the JVM over AJAX after an unexpected WebSock
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+function wsDropServer(onAjax) {
+  const frame = (text) => Buffer.concat([Buffer.from([0x81, Buffer.byteLength(text)]), Buffer.from(text)]);
+  const server = http.createServer(onAjax);
+  server.on('upgrade', (req, socket) => {
+    const accept = createHash('sha1')
+      .update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest('base64');
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
+    );
+    socket.write(frame('-[:chsk/handshake [nil nil nil true]]'));
+    socket.write(frame('-[:chsk/recv [:madek/db {:marker "ws"}]]'));
+    setTimeout(() => socket.destroy(), 300);
+  });
+  return server;
+}
+
+async function stopServer(server) {
+  server.closeAllConnections?.();
+  await new Promise((resolve) => server.close(resolve));
+}
+
+test('Sente AJAX recovery retries a failed handshake until the endpoint is back', { timeout: 30_000 }, async () => {
+  let handshakes = 0;
+  const server = wsDropServer((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    if (url.searchParams.get('handshake?') === 'true') {
+      handshakes += 1;
+      if (handshakes < 3) {
+        res.statusCode = 500;
+        res.end('boom');
+      } else {
+        res.end('-[:chsk/handshake [nil nil nil true]]');
+      }
+    } else if (!server.polled) {
+      server.polled = true;
+      res.end('-[:chsk/recv [:madek/db {:marker "ajax"}]]');
+    } else {
+      setTimeout(() => res.end('-:chsk/timeout'), 200);
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  let sente;
+  try {
+    sente = await connectSente({ port: server.address().port, authHeader: 'Basic abc' });
+    const deadline = Date.now() + 15_000;
+    while (sente.getDb()?.marker !== 'ajax' && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(sente.getDb()?.marker, 'ajax');
+    assert.ok(handshakes >= 3, 'handshake was retried after failures');
+  } finally {
+    await sente?.close();
+    await stopServer(server);
+  }
+});
+
+test('Sente close() aborts a pending AJAX recovery handshake', { timeout: 30_000 }, async () => {
+  let aborted = false;
+  let received = false;
+  const server = wsDropServer((req) => {
+    // Never answer: the handshake stays pending until the client aborts it.
+    received = true;
+    req.on('close', () => {
+      aborted = true;
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  let sente;
+  try {
+    sente = await connectSente({ port: server.address().port, authHeader: 'Basic abc' });
+    const deadline = Date.now() + 10_000;
+    while (!received && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(received, 'recovery handshake reached the server');
+    const started = Date.now();
+    await sente.close();
+    assert.ok(Date.now() - started < 2_000, 'close returns promptly');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.ok(aborted, 'the pending handshake request was aborted');
+  } finally {
+    await stopServer(server);
+  }
+});

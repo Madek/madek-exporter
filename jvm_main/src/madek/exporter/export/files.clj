@@ -95,7 +95,7 @@
   [response]
   (when-let [raw (header-ci (:headers response) "content-range")]
     (when-let [[_ start end total]
-               (re-find #"(?i)bytes\s+(\d+)-(\d+)/(\d+|\*)" (str raw))]
+               (re-matches #"(?i)\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*" (str raw))]
       (try
         (let [start (Long/parseLong start)
               end (Long/parseLong end)
