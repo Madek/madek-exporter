@@ -277,14 +277,18 @@ on_signal() {
 }
 # Append the app log to electron.log with secrets redacted, then scrub the
 # whole file (the app writes the JVM password to its captured output).
+# The app's own logs (including rotated copies) are rewritten in place only
+# when the app has exited: a live logger appends and rotates, so rewriting
+# its files would drop lines or clobber the replacement.
 append_app_log() {
+  local rewrite_app_logs="${1:-1}"
   local app_log="${USER_DATA_DIR}/logs/app.log"
   if [[ -f "$app_log" ]]; then
     echo "----- user-data logs/app.log -----" >>"$LOG_FILE" 2>/dev/null || true
     run_node "${ROOT}/tests/artefact/redact-log.mjs" "$app_log" "$LOG_FILE" >/dev/null 2>&1 || true
   fi
   run_node "${ROOT}/tests/artefact/redact-log.mjs" "$LOG_FILE" >/dev/null 2>&1 || true
-  # The app's own logs (including rotated copies) stay on disk: scrub them too.
+  [[ "$rewrite_app_logs" == "1" ]] || return 0
   local f
   for f in "${USER_DATA_DIR}"/logs/*; do
     [[ -f "$f" ]] && run_node "${ROOT}/tests/artefact/redact-log.mjs" "$f" >/dev/null 2>&1 || true
@@ -293,7 +297,7 @@ append_app_log() {
 cleanup() {
   local status=$?
   if [[ "$KEEP_APP" -eq 1 ]]; then
-    append_app_log
+    append_app_log 0
     return "$status"
   fi
   if [[ -n "${JVM_PORT:-}" ]]; then

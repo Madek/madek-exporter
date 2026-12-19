@@ -277,13 +277,21 @@
   (and (= 416 (:status response))
        (= written (header-content-range-total response))))
 
+(defn- conflicting-total?
+  "True when the response advertises an explicit Content-Range total that
+  differs from the total already known for this file (the resource changed)."
+  [response known-total]
+  (let [range-total (header-content-range-total response)]
+    (boolean (and known-total range-total (not= known-total range-total)))))
+
 (defn- resume-stream-response!
   "GET the remainder with Range. Retries failed resume requests without
   recopying a closed body. Returns `{:response :attempt :rewrite?}`, or
   `{:complete? true}` when the server answers `416 bytes */written`.
-  A 206 is appended only when Content-Range starts at `written`; otherwise
-  the body is closed and a full rewrite is attempted."
-  [refetch! path written attempt]
+  A 206 is appended only when Content-Range starts at `written` and does not
+  contradict `known-total`; otherwise the body is closed and a full rewrite
+  is attempted."
+  [refetch! path written attempt known-total]
   (loop [attempt attempt]
     (when (>= attempt stream-resume-retries)
       (throw (ex-info "data-stream resume retries exhausted"
@@ -313,14 +321,15 @@
                 {:complete? true})
 
             (and (= 206 next-status)
-                 (content-range-matches-written? next written))
+                 (content-range-matches-written? next written)
+                 (not (conflicting-total? next known-total)))
             {:response next :attempt (inc attempt) :rewrite? false}
 
             (= 206 next-status)
             (do
               (close-stream-body! next)
               (logging/warn "data-stream resume Content-Range incompatible; rewriting"
-                            {:path path :written written
+                            {:path path :written written :known-total known-total
                              :content-range (header-ci (:headers next) "content-range")
                              :attempt (inc attempt)})
               (let [full (try
@@ -427,7 +436,7 @@
            (logging/warn "truncated data-stream; resuming with Range"
                          {:path path :written written' :total file-total
                           :attempt (inc attempt) :error (some-> (:error result) .getMessage)})
-           (let [resumed (resume-stream-response! refetch! path written' attempt)]
+           (let [resumed (resume-stream-response! refetch! path written' attempt known-total')]
              (cond
                (and (:complete? resumed)
                     (or (nil? known-total') (= known-total' written')))

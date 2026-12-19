@@ -433,8 +433,8 @@
 
 (defn- stop-download-work!
   "Cancel in-flight download work, await a brief shutdown, and recreate the
-  HTTP pool so a restart is not starved by leaked connections.
-  Returns the generation bumped under the lifecycle lock; callers that mark
+  HTTP pool (all under the lifecycle lock) so a restart is not starved by
+  leaked connections. Returns the generation bumped under the lock; callers that mark
   the cancellation must bind it so a concurrent restart is never adopted."
   []
   (let [gen (locking download-lifecycle-lock
@@ -452,8 +452,10 @@
                     (deref f download-stop-await-ms ::timeout)
                     (catch Exception _))
                   (reset! download-future nil))
+                ;; Inside the lock: a concurrent start must not capture the
+                ;; fresh pool and then see it shut down by this older cancel.
+                (utils/reset-http-conn-manager!)
                 gen))]
-    (utils/reset-http-conn-manager!)
     gen))
 
 (defn- reset-download-progress!
@@ -480,6 +482,16 @@
                    (assoc-in [:download :items] {})
                    (assoc-in [:download :data-check] nil))))
       (get-in [:download :download-generation])))
+
+(defn begin-download-run!
+  "Stop any in-flight work and reset progress as ONE lifecycle transition
+  (the lock is reentrant). A cancel landing between the two steps would
+  otherwise be undone by the reset, letting this older start launch anyway.
+  Returns the generation of the new run."
+  []
+  (locking download-lifecycle-lock
+    (stop-download-work!)
+    (reset-download-progress!)))
 
 (def snatch-dl-exception-params
   {:return-fn (fn [e]
@@ -565,10 +577,9 @@
                      (mark-download-failed! e))
                    {:status 500 :body (client-error-body e)})
       :throwable Throwable}
-     (stop-download-work!)
      (let [;; Generation from the reset swap itself — never re-read afterward,
-           ;; or a concurrent restart can make this request adopt the newer token.
-           gen (let [g (reset-download-progress!)]
+           ;; or a concurrent restart makes this request adopt the newer token.
+           gen (let [g (begin-download-run!)]
                  (reset! gen* g)
                  g)
            id (-> @state/db :download :entity :uuid)

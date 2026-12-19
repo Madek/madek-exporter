@@ -15,6 +15,16 @@
 
 (def min-java-major 21)
 
+(defn- redact-password
+  "The JVM Basic-auth password must never reach the console or app.log, even if
+  the child process echoes it."
+  [chunk]
+  (let [text (str chunk)
+        password (str env/jvm-password)]
+    (if (seq password)
+      (.join (.split text password) "***redacted***")
+      text)))
+
 (defn parse-java-major [s]
   (some->> (re-find #"version \"([0-9]+)" s)
            second
@@ -95,12 +105,14 @@
              (file-log/log! "WARN" "JVM-MAIN_EXIT_SIGNAL" {:signal signal}))))
     (.on (.-stdout @jvm-main-process-child) "data"
          (fn [chunk]
-           (.log js/console (str "JVM-MAIN_OUT " chunk))
-           (file-log/log! "INFO" "JVM-MAIN_OUT" {:chunk (str chunk)})))
+           (let [text (redact-password chunk)]
+             (.log js/console (str "JVM-MAIN_OUT " text))
+             (file-log/log! "INFO" "JVM-MAIN_OUT" {:chunk text}))))
     (.on (.-stderr @jvm-main-process-child) "data"
          (fn [chunk]
-           (.log js/console (str "JVM-MAIN_ERR " chunk))
-           (file-log/log! "ERROR" "JVM-MAIN_ERR" {:chunk (str chunk)})))
+           (let [text (redact-password chunk)]
+             (.log js/console (str "JVM-MAIN_ERR " text))
+             (file-log/log! "ERROR" "JVM-MAIN_ERR" {:chunk text}))))
     ;(js/setTimeout #(.log js/console @jvm-main-process-child) 1000)
     ))
 

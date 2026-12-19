@@ -24,7 +24,6 @@ import {
   loadRepoEnv,
   redactSecrets,
   redactText,
-  scrubTextLogs,
 } from './load-env.mjs';
 import {
   makeJvmClient,
@@ -444,18 +443,6 @@ function pipeRedactedToLog(stream, logFile) {
   const flush = () => appendElectronLog(logFile, redactor.flush());
   stream.once('end', flush);
   stream.once('close', flush);
-}
-
-// The packaged app keeps appending to user-data/logs (app.log, app.log.1) while it
-// stays open for inspection, so scrub them for as long as this process lives.
-function startAppLogScrubber(userDataDir) {
-  const logsDir = path.join(userDataDir, 'logs');
-  const timer = setInterval(() => scrubTextLogs(logsDir), 1000);
-  timer.unref();
-  return () => {
-    clearInterval(timer);
-    scrubTextLogs(logsDir);
-  };
 }
 
 async function launchPackagedApp({ appBin, userDataDir, jvmPort, password, logFile }) {
@@ -1179,7 +1166,6 @@ async function main() {
   const failures = [];
   let thrown = null;
 
-  const stopLogScrubber = startAppLogScrubber(userDataDir);
   try {
     log(`launching packaged app via Playwright: ${appBin}`);
     ({ app, page } = await launchPackagedApp({
@@ -1385,7 +1371,6 @@ async function main() {
     while (await jvmListening(port)) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
-    stopLogScrubber();
     process.exitCode = failed || thrown || isPauseRequested() ? 1 : 0;
     return;
   }
@@ -1394,7 +1379,6 @@ async function main() {
   } else {
     await client.request('/shutdown', { method: 'POST' }).catch(() => {});
   }
-  stopLogScrubber();
 
   if (thrown) throw thrown;
   if (failed) {
@@ -1406,7 +1390,10 @@ async function main() {
 
 function redactRunDir(runDir) {
   const secrets = currentSecrets();
-  const skipDirs = new Set(['download', 'app']);
+  // user-data/logs belongs to the running app (it appends and rotates there);
+  // rewriting it from here would race the logger, so bin/test-artefact-run
+  // scrubs it only after the app has exited.
+  const skipDirs = new Set(['download', 'app', 'user-data']);
   const walk = (dir) => {
     let names;
     try {
@@ -1425,10 +1412,6 @@ function redactRunDir(runDir) {
         throw err;
       }
       if (st.isDirectory()) {
-        if (dir === runDir && name === 'user-data') {
-          walk(path.join(p, 'logs'));
-          continue;
-        }
         if (skipDirs.has(name)) continue;
         walk(p);
         continue;

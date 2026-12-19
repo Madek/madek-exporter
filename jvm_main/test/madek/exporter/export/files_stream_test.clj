@@ -482,3 +482,23 @@
                  (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path))))))
           (finally
             (.delete (io/file path))))))))
+
+(deftest conflicting-explicit-total-restarts-from-zero
+  (testing "206 bytes 10-26/30 after a 27-byte advertisement is not accepted as complete"
+    (let [path (tmp-path)
+          changed (byte-array (map byte (range 30)))
+          first (stream-response 200 (byte-array (take 10 payload))
+                                 {"content-length" "27"})
+          resume (stream-response 206 (byte-array (drop 10 payload))
+                                  {"content-range" "bytes 10-26/30"
+                                   "content-length" "17"})
+          full (stream-response 200 changed {"content-length" "30"})
+          refetch! (fn [headers] (if (get headers "Range") resume full))]
+      (try
+        (reset! state/db {:download {:cancel-requested false
+                                     :download-generation 1}})
+        (is (= 30 (files/save-http-stream! first path nil refetch!)))
+        (is (= (seq changed)
+               (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path))))))
+        (finally
+          (.delete (io/file path)))))))
