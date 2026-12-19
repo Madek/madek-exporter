@@ -11,6 +11,7 @@
    [madek.exporter.api :as api]
    [madek.exporter.export.control :as control]
    [madek.exporter.export.progress :as progress]
+   [madek.exporter.perf-log :as perf-log]
    [madek.exporter.state :as state]
    [madek.exporter.utils :as utils :refer [deep-merge presence]])
 
@@ -441,6 +442,7 @@
                (and (:complete? resumed)
                     (or (nil? known-total') (= known-total' written')))
                (do
+                 (perf-log/mark-verified-eof! written')
                  (when on-progress
                    (on-progress written' written'))
                  written')

@@ -4,6 +4,7 @@
    [clojure.java.io :as io]
    [clojure.test :refer [deftest is testing]]
    [madek.exporter.export.files :as files]
+   [madek.exporter.perf-log :as perf-log]
    [madek.exporter.state :as state])
   (:import
    [java.io ByteArrayInputStream IOException OutputStream]
@@ -462,22 +463,28 @@
                                  {"content-range" (str "bytes 10-" (dec n) "/*")})
             r416-headers {"content-range" (str "bytes */" n)}
             calls (atom 0)
+            logged (perf-log/wrap-perf
+                    (fn [_]
+                      (case style
+                        :returned {:status 416 :headers r416-headers
+                                   :body (ByteArrayInputStream. (byte-array 0))}
+                        :thrown-api-v2 (throw (ex-info "416" {:status 416
+                                                              :headers r416-headers}))
+                        :thrown-clj-http (throw (ex-info "416"
+                                                         {:object {:status 416
+                                                                   :headers r416-headers}})))))
             refetch! (fn [_]
                        (case (swap! calls inc)
                          1 mid
-                         2 (case style
-                             :returned {:status 416 :headers r416-headers
-                                        :body (ByteArrayInputStream. (byte-array 0))}
-                             :thrown-api-v2 (throw (ex-info "416" {:status 416
-                                                                   :headers r416-headers}))
-                             :thrown-clj-http (throw (ex-info "416"
-                                                              {:object {:status 416
-                                                                        :headers r416-headers}})))))]
+                         2 (logged {:method :get :url "http://madek.test/api-v2/data-stream"})))]
         (try
+          (perf-log/clear!)
           (reset! state/db {:download {:cancel-requested false
                                        :download-generation 1}})
           (is (= n (files/save-http-stream! first path nil refetch!)))
           (is (= 2 @calls))
+          (is (= [true] (mapv :verified-eof (perf-log/entries)))
+              "the accepted 416 is flagged as verified EOF")
           (is (= (seq payload)
                  (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path))))))
           (finally
@@ -502,3 +509,14 @@
                (seq (java.nio.file.Files/readAllBytes (.toPath (io/file path))))))
         (finally
           (.delete (io/file path)))))))
+
+(deftest unaccepted-416-is-not-flagged-verified
+  (perf-log/clear!)
+  (let [logged (perf-log/wrap-perf
+                (fn [_] {:status 416 :headers {"content-range" "bytes */27"}}))]
+    (logged {:method :get :url "http://madek.test/api/data-stream"}))
+  (perf-log/mark-verified-eof! 26)
+  (is (nil? (:verified-eof (first (perf-log/entries)))))
+  (perf-log/mark-verified-eof! 27)
+  (is (true? (:verified-eof (first (perf-log/entries)))))
+  (perf-log/clear!))

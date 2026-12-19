@@ -148,6 +148,8 @@ export async function connectSente(opts) {
     const cookie = cookieHeader(jar);
     if (cookie) wsHeaders.Cookie = cookie;
 
+    // Node's built-in (undici) WebSocket accepts `{ headers }` as the init object;
+    // tests/artefact/review.test.mjs asserts this on the pinned Node.
     const ws = new WebSocket(url, { headers: wsHeaders });
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {

@@ -18,6 +18,7 @@ export const KEY_ALIASES = {
   ms: ['ms', ':ms'],
   at: ['at', ':at'],
   headers: ['headers', ':headers'],
+  verifiedEof: ['verified-eof', ':verified-eof', 'verified_eof', 'verifiedEof'],
   title: ['title', ':title'],
   entity: ['entity', ':entity'],
   items: ['items', ':items'],
@@ -29,6 +30,8 @@ export const KEY_ALIASES = {
     'download_finished',
     'downloadFinished',
   ],
+  startedAt: ['download-started-at', ':download-started-at', 'download_started_at', 'downloadStartedAt'],
+  finishedAt: ['download-finished-at', ':download-finished-at', 'download_finished_at', 'downloadFinishedAt'],
   cancelled: [
     'download-cancelled',
     ':download-cancelled',
@@ -113,50 +116,49 @@ function headerOf(entry, name) {
   return null;
 }
 
-/** Bytes a successful response leaves the file with, from Content-Range/Length. */
-function coveredLength(entry) {
-  const range = /^\s*bytes\s+(\d+)-(\d+)\/(\d+|\*)\s*$/i.exec(headerOf(entry, 'content-range') || '');
-  if (range) return Number(range[2]) + 1;
-  const length = headerOf(entry, 'content-length');
-  return /^\d+$/.test(length || '') ? Number(length) : null;
-}
-
 /**
- * A 416 whose Content-Range is `bytes` star-slash-N is the server confirming that a
- * resume already holds all N bytes. It only counts as success when an earlier
- * 200/206 for the same URL actually delivered up to byte N; any other 416 is a
- * genuine failure.
+ * A 416 whose Content-Range is `bytes` star-slash-N only counts as success when
+ * the JVM flagged it `verified-eof`: that flag is set after N bytes were
+ * actually saved to disk (response headers alone prove nothing about the body).
  */
-function verifiedEndOfFile(entries, index) {
-  const entry = entries[index];
-  const match = /^\s*bytes\s+\*\/(\d+)\s*$/i.exec(headerOf(entry, 'content-range') || '');
-  if (!match) return false;
-  const total = Number(match[1]);
-  const url = getField(entry, KEY_ALIASES.url);
-  for (let i = 0; i < index; i += 1) {
-    const prior = entries[i];
-    if (!isMadekEntry(prior) || getField(prior, KEY_ALIASES.url) !== url) continue;
-    const status = parseHttpStatus(getField(prior, KEY_ALIASES.status));
-    if (status.kind !== 'code' || ![200, 206].includes(status.code)) continue;
-    if (coveredLength(prior) === total) return true;
-  }
-  return false;
+function verifiedEndOfFile(entry) {
+  if (getField(entry, KEY_ALIASES.verifiedEof) !== true) return false;
+  return /^\s*bytes\s+\*\/\d+\s*$/i.test(headerOf(entry, 'content-range') || '');
 }
 
 /** Madek (/api, /api-v2) entries that failed (ERR, missing, >= 400), minus verified EOF 416s. */
 export function failedMadekEntryList(entries) {
   if (!Array.isArray(entries)) return [];
   return entries.filter(
-    (entry, index) =>
+    (entry) =>
       isMadekEntry(entry) &&
       madekStatusFailed(getField(entry, KEY_ALIASES.status)) &&
       !(
         parseHttpStatus(getField(entry, KEY_ALIASES.status)).code === 416 &&
-        verifiedEndOfFile(entries, index)
+        verifiedEndOfFile(entry)
       )
   );
 }
 
 export function hasFailedMadekRequest(entries) {
   return failedMadekEntryList(entries).length > 0;
+}
+
+function timestampMs(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string' || value === '') return null;
+  const ms = /^\d+$/.test(value) ? Number(value) : Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Export duration from the JVM's download start/finish timestamps. Perf-log
+ * entries are stamped when response headers arrive (bodies are streamed
+ * afterwards), so they cannot measure how long a file download took.
+ */
+export function downloadDurationMs(download) {
+  if (download == null || typeof download !== 'object') return null;
+  const start = timestampMs(getField(download, KEY_ALIASES.startedAt));
+  const end = timestampMs(getField(download, KEY_ALIASES.finishedAt));
+  return start != null && end != null && end >= start ? end - start : null;
 }

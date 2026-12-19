@@ -6,7 +6,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createStreamRedactor, loadRepoEnv, redactText } from './load-env.mjs';
-import { hasFailedMadekRequest } from './requests.mjs';
+import { downloadDurationMs, hasFailedMadekRequest } from './requests.mjs';
+import http from 'node:http';
 import { downloadFinishedForTarget } from './sente.mjs';
 import { DEFAULT_JVM_REQUEST_TIMEOUT_MS, makeJvmClient } from './jvm.mjs';
 
@@ -191,25 +192,53 @@ test('stream redactor catches secrets split across chunks and flushes the rest',
   assert.equal(redactor.push('plain text') + redactor.flush(), 'plain text');
 });
 
-test('a 416 bytes */N after a 206 reaching byte N is a verified EOF, any other 416 fails', () => {
+test('a 416 bytes */N is accepted only when the JVM flagged it verified-eof', () => {
   const url = 'https://example.invalid/api-v2/media-files/1/data-stream';
-  const partial = { url, status: 206, headers: { 'content-range': 'bytes 10-26/*' } };
   const eof = { url, status: 416, headers: { 'content-range': 'bytes */27' } };
-  assert.equal(hasFailedMadekRequest([partial, eof]), false);
-  assert.equal(hasFailedMadekRequest([eof]), true, 'no earlier delivery of those bytes');
+  assert.equal(hasFailedMadekRequest([eof]), true, 'headers alone do not prove delivery');
   assert.equal(
-    hasFailedMadekRequest([{ ...partial, headers: { 'content-range': 'bytes 10-19/*' } }, eof]),
+    hasFailedMadekRequest([{ url, status: 200, headers: { 'content-length': '27' } }, eof]),
     true,
-    'earlier bytes stop short of the confirmed total'
+    'a truncated 200 advertising the same length is not evidence'
+  );
+  assert.equal(hasFailedMadekRequest([{ ...eof, 'verified-eof': true }]), false);
+  assert.equal(
+    hasFailedMadekRequest([{ ...eof, 'verified-eof': true, headers: {} }]),
+    true,
+    'flag without Content-Range */N'
   );
   assert.equal(
-    hasFailedMadekRequest([partial, { url, status: 416, headers: {} }]),
-    true,
-    '416 without Content-Range */N'
+    hasFailedMadekRequest([{ url, status: 416, 'verified-eof': true, headers: { 'content-range': 'bytes 1-2/3' } }]),
+    true
+  );
+});
+
+test('export duration comes from download timestamps, not header-arrival times', () => {
+  assert.equal(
+    downloadDurationMs({ 'download-started-at': 1_000, 'download-finished-at': 181_000 }),
+    180_000
   );
   assert.equal(
-    hasFailedMadekRequest([partial, { ...eof, url: `${url}2` }]),
-    true,
-    'different URL'
+    downloadDurationMs({ download: null, 'download-started-at': 5, 'download-finished-at': null }),
+    null
   );
+  assert.equal(downloadDurationMs({ 'download-started-at': 9, 'download-finished-at': 1 }), null);
+});
+
+test('global WebSocket sends Authorization and Cookie via the headers init object', async () => {
+  const server = http.createServer();
+  const seen = new Promise((resolve) => {
+    server.on('upgrade', (req, socket) => {
+      resolve({ auth: req.headers.authorization, cookie: req.headers.cookie });
+      socket.destroy();
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/chsk`, {
+    headers: { Authorization: 'Basic abc', Cookie: 'a=b' },
+  });
+  ws.addEventListener('error', () => {});
+  const headers = await seen;
+  server.close();
+  assert.deepEqual(headers, { auth: 'Basic abc', cookie: 'a=b' });
 });

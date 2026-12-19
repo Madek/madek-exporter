@@ -19,6 +19,7 @@ import {
   apiFamily,
   getField,
   hasOwn,
+  downloadDurationMs,
   failedMadekEntryList,
   isMadekEntry,
   normalizeToken,
@@ -242,6 +243,12 @@ function elapsedLabel(start, end) {
   const b = parseIsoMs(end);
   if (a == null || b == null || b < a) return null;
   return formatDurationMs(b - a);
+}
+
+/** Prefer the recorded download timestamps; the request window is only a fallback for older captures. */
+function routeDurationLabel(stateSnap, window) {
+  const exact = downloadDurationMs(downloadState(stateSnap));
+  return exact != null ? formatDurationMs(exact) : elapsedLabel(window.start, window.end);
 }
 
 function relPath(absPath) {
@@ -799,7 +806,7 @@ function analyzeRoute(route, failures, apiMode = 'both') {
     entity,
     failed,
     window,
-    duration: elapsedLabel(window.start, window.end),
+    duration: routeDurationLabel(stateSnap, window),
   };
 }
 

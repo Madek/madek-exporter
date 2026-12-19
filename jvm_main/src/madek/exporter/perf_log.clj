@@ -205,6 +205,25 @@
                   (subvec v (- (count v) max-entries))
                   v)))))))
 
+(defn mark-verified-eof!
+  "Flag the latest `416 Content-Range: bytes */total` entry as an accepted
+  end-of-file answer. Call only after `total` bytes were actually saved to
+  disk; the entry is otherwise indistinguishable from a failed request."
+  [total]
+  (swap! entries*
+         (fn [es]
+           (if-let [idx (->> (range (dec (count es)) -1 -1)
+                             (filter (fn [i]
+                                       (let [e (nth es i)]
+                                         (and (= 416 (:status e))
+                                              (not (:verified-eof e))
+                                              (= (str "bytes */" total)
+                                                 (some-> (header-value (:headers e) "content-range")
+                                                         str string/trim))))))
+                             first)]
+             (assoc-in es [idx :verified-eof] true)
+             es))))
+
 (defn- request-url [req]
   (or (:url req)
       (when (and (:scheme req) (:server-name req))
