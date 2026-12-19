@@ -284,6 +284,11 @@ append_app_log() {
     run_node "${ROOT}/tests/artefact/redact-log.mjs" "$app_log" "$LOG_FILE" >/dev/null 2>&1 || true
   fi
   run_node "${ROOT}/tests/artefact/redact-log.mjs" "$LOG_FILE" >/dev/null 2>&1 || true
+  # The app's own logs (including rotated copies) stay on disk: scrub them too.
+  local f
+  for f in "${USER_DATA_DIR}"/logs/*; do
+    [[ -f "$f" ]] && run_node "${ROOT}/tests/artefact/redact-log.mjs" "$f" >/dev/null 2>&1 || true
+  done
 }
 cleanup() {
   local status=$?

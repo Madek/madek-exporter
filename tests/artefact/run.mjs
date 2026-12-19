@@ -1374,7 +1374,7 @@ async function main() {
 
 function redactRunDir(runDir) {
   const secrets = currentSecrets();
-  const skipDirs = new Set(['download', 'app', 'user-data']);
+  const skipDirs = new Set(['download', 'app']);
   const walk = (dir) => {
     let names;
     try {
@@ -1393,6 +1393,10 @@ function redactRunDir(runDir) {
         throw err;
       }
       if (st.isDirectory()) {
+        if (dir === runDir && name === 'user-data') {
+          walk(path.join(p, 'logs'));
+          continue;
+        }
         if (skipDirs.has(name)) continue;
         walk(p);
         continue;
