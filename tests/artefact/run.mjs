@@ -47,7 +47,7 @@ const API_MODE_LABEL = {
 };
 
 function log(msg) {
-  process.stderr.write(`[artefact-run] ${msg}\n`);
+  process.stderr.write(`[artefact-run] ${redactSecrets(String(msg), currentSecrets())}\n`);
 }
 
 let pauseRequested = false;
@@ -877,6 +877,9 @@ async function runExportWizardUi(
     const finishedHeading = page.getByRole('heading', {
       name: /Download \/ Export Finished/i,
     });
+    const cancelledHeading = page.getByRole('heading', {
+      name: /Download \/ Export Cancelled/i,
+    });
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (client && Date.now() - lastPerfAt >= 2_000) {
@@ -904,6 +907,9 @@ async function runExportWizardUi(
           }
         }
         return { resolveHttp, step1Res, startRes, perfEntries };
+      }
+      if (await cancelledHeading.isVisible().catch(() => false)) {
+        throw new Error('Download / Export Cancelled');
       }
       throwIfPaused();
       await new Promise((resolve) => setTimeout(resolve, 200));
@@ -1312,7 +1318,7 @@ async function main() {
   } catch (err) {
     failed = true;
     thrown = err;
-    failures.push(err?.message || String(err));
+    failures.push(redactSecrets(String(err?.message || err), currentSecrets()));
     log(`capture failed: ${err?.message || err}`);
     if (page) {
       await page

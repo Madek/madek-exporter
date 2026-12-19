@@ -287,7 +287,7 @@ cleanup() {
     return "$status"
   fi
   if [[ -n "${JVM_PORT:-}" ]]; then
-    curl -sS -o /dev/null -X POST \
+    curl -sS --max-time 5 -o /dev/null -X POST \
       -H "Authorization: Basic $(printf 'e2e:%s' "$JVM_PASSWORD" | base64 | tr -d '\n')" \
       "http://127.0.0.1:${JVM_PORT}/shutdown" >/dev/null 2>&1 || true
   fi
