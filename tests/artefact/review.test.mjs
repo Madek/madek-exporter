@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { loadRepoEnv, redactText } from './load-env.mjs';
+import { createStreamRedactor, loadRepoEnv, redactText } from './load-env.mjs';
 import { hasFailedMadekRequest } from './requests.mjs';
 import { downloadFinishedForTarget } from './sente.mjs';
 import { DEFAULT_JVM_REQUEST_TIMEOUT_MS, makeJvmClient } from './jvm.mjs';
@@ -168,4 +168,25 @@ test('capture treats recovered Madek 5xx entries as failed requests', () => {
     hasFailedMadekRequest([{ url: 'https://example.invalid/other', status: 500 }]),
     false
   );
+});
+
+test('text redaction covers the empty-username Basic-auth value used by Electron', () => {
+  const secret = 'jvm-secret-value';
+  const basic = Buffer.from(`:${secret}`).toString('base64');
+  assert.equal(redactText(`Authorization: Basic ${basic}`, [secret]), 'Authorization: Basic ***redacted***');
+});
+
+test('stream redactor catches secrets split across chunks and flushes the rest', () => {
+  const secret = 'jvm-secret-value';
+  const basic = Buffer.from(`:${secret}`).toString('base64');
+  const redactor = createStreamRedactor(() => [secret]);
+  for (const text of [`pw ${secret} end`, `auth ${basic} end`]) {
+    for (let cut = 1; cut < text.length; cut += 1) {
+      const r = createStreamRedactor(() => [secret]);
+      const out = r.push(text.slice(0, cut)) + r.push(text.slice(cut)) + r.flush();
+      assert.equal(out.includes(secret) || out.includes(basic), false, `cut ${cut}`);
+      assert.match(out, /\*\*\*redacted\*\*\* end$/);
+    }
+  }
+  assert.equal(redactor.push('plain text') + redactor.flush(), 'plain text');
 });

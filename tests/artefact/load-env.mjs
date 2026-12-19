@@ -96,11 +96,51 @@ export function redactText(text, secrets = []) {
   for (const secret of secrets) {
     if (typeof secret !== 'string' || !secret) continue;
     needles.add(secret);
-    needles.add(Buffer.from(`e2e:${secret}`).toString('base64'));
+    // `e2e:` is the test client; the Electron main process uses an empty username.
+    for (const user of ['e2e', '']) {
+      needles.add(Buffer.from(`${user}:${secret}`).toString('base64'));
+    }
   }
   let out = String(text);
   for (const needle of needles) out = out.split(needle).join('***redacted***');
   return out;
+}
+
+/**
+ * Chunk-safe redactor for a text stream: holds back a tail as long as the
+ * longest needle so a secret split across two `data` events is still replaced.
+ * `push(chunk)` returns text safe to persist; `flush()` returns the remainder.
+ * @param {() => string[]} getSecrets
+ */
+export function createStreamRedactor(getSecrets = currentSecrets) {
+  let pending = '';
+  const longestNeedle = () => {
+    let max = 0;
+    for (const secret of getSecrets()) {
+      if (typeof secret !== 'string' || !secret) continue;
+      max = Math.max(
+        max,
+        secret.length,
+        Buffer.from(`e2e:${secret}`).toString('base64').length
+      );
+    }
+    return max;
+  };
+  return {
+    push(chunk) {
+      const secrets = getSecrets();
+      const text = redactText(pending + String(chunk), secrets);
+      const keep = Math.max(0, longestNeedle() - 1);
+      pending = keep ? text.slice(-keep) : '';
+      return text.slice(0, text.length - pending.length);
+    },
+    flush() {
+      const secrets = getSecrets();
+      const out = redactText(pending, secrets);
+      pending = '';
+      return out;
+    },
+  };
 }
 
 export function currentSecrets() {

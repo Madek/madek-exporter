@@ -420,13 +420,22 @@ function waitForResolveUrl(page) {
     .catch(() => null);
 }
 
-function appendElectronLog(logFile, chunk) {
-  if (!logFile) return;
+function appendElectronLog(logFile, text) {
+  if (!logFile || !text) return;
   try {
-    fs.appendFileSync(logFile, redactText(String(chunk), currentSecrets()));
+    fs.appendFileSync(logFile, text);
   } catch {
     /* ignore */
   }
+}
+
+// One redactor per stream so a secret split across two chunks is still caught.
+function pipeRedactedToLog(stream, logFile) {
+  const redactor = createStreamRedactor();
+  stream.on('data', (chunk) => appendElectronLog(logFile, redactor.push(chunk)));
+  const flush = () => appendElectronLog(logFile, redactor.flush());
+  stream.once('end', flush);
+  stream.once('close', flush);
 }
 
 async function launchPackagedApp({ appBin, userDataDir, jvmPort, password, logFile }) {
@@ -452,10 +461,10 @@ async function launchPackagedApp({ appBin, userDataDir, jvmPort, password, logFi
   });
   const proc = app.process();
   if (proc?.stdout) {
-    proc.stdout.on('data', (chunk) => appendElectronLog(logFile, chunk));
+    pipeRedactedToLog(proc.stdout, logFile);
   }
   if (proc?.stderr) {
-    proc.stderr.on('data', (chunk) => appendElectronLog(logFile, chunk));
+    pipeRedactedToLog(proc.stderr, logFile);
   }
   const page = await app.firstWindow();
   return { app, page };
@@ -1401,7 +1410,7 @@ function redactRunDir(runDir) {
         walk(p);
         continue;
       }
-      if (st.isFile() && /\.(log|txt)$/.test(name)) {
+      if (st.isFile() && /\.(log|txt)(\.\d+)?$/.test(name)) {
         try {
           fs.writeFileSync(p, redactText(fs.readFileSync(p, 'utf8'), secrets), 'utf8');
         } catch {
