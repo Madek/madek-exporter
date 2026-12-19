@@ -37,11 +37,12 @@ When the user asks to fix review feedback and push:
 1. Fix commits first, then `bundle exec ./bin/update-releases`, then `Release <version>` as HEAD (see above).
 2. Run `bash bin/test-login` (the offline suite used by `npm test` and CI) before pushing; every new test file or namespace must be listed there.
 3. Push the PR branch (`git push`; plain push, no force unless the user asks).
-4. Request a fresh Copilot review:
+4. Request a fresh Copilot review. `gh pr edit --add-reviewer` does not register for the Copilot bot, so use the GraphQL mutation with the bot's node ID (verify it shows up under `reviewRequests`):
 
    ```zsh
-   gh pr edit <pr-number> --add-reviewer "copilot-pull-request-reviewer[bot]"
+   PRID=$(gh pr view <pr-number> --json id --jq .id)
+   gh api graphql -f query='mutation($pr:ID!,$bot:ID!){requestReviews(input:{pullRequestId:$pr,botIds:[$bot],union:true}){pullRequest{reviewRequests(first:5){nodes{requestedReviewer{__typename ... on Bot{login}}}}}}}' -f pr="$PRID" -f bot="BOT_kgDOCnlnWA"
    ```
 
-   If that fails, request it from the PR's Reviewers menu in the GitHub UI.
+   (`BOT_kgDOCnlnWA` is `copilot-pull-request-reviewer`; it is the `user.node_id` on its reviews.)
 5. Read review feedback with `gh api repos/Madek/madek-exporter/pulls/<pr>/reviews/<review-id>` and `.../pulls/<pr>/comments` (filter by `pull_request_review_id`). Items listed as "open" that were already fixed locally stay listed until the fix is pushed.
