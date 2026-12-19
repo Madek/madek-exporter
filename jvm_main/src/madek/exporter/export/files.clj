@@ -186,7 +186,7 @@
                     (throw e))))]
         (cond
           (map? r)
-          {:copied nil :truncated? true :error (:error r)}
+          {:copied copied :truncated? true :error (:error r)}
 
           (neg? r)
           (let [n (+ start-n copied)

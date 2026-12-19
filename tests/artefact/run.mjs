@@ -934,6 +934,22 @@ async function checkDataViaUi(page) {
   return parsePlaywrightResponse(await compareWait);
 }
 
+function compareFlag(body, names) {
+  if (body == null || typeof body !== 'object') return undefined;
+  for (const name of names) {
+    if (name in body) return body[name];
+  }
+  return undefined;
+}
+
+function compareBodyPassed(body) {
+  const isTrue = (v) => v === true || v === 'true';
+  return (
+    isTrue(compareFlag(body, ['ok', ':ok'])) &&
+    isTrue(compareFlag(body, ['equal?', ':equal?', 'equal']))
+  );
+}
+
 async function captureCompare({ page, client, routeDir }) {
   try {
     const compareRes = await checkDataViaUi(page);
@@ -1263,6 +1279,8 @@ async function main() {
           const compareRes = await captureCompare({ page, client, routeDir });
           if (!compareRes.ok && !routeFailed) {
             failRoute(`UI Check data HTTP ${compareRes.status}`);
+          } else if (!compareBodyPassed(compareRes.body) && !routeFailed) {
+            failRoute('UI Check data reported ok/equal? not true (export trees differ)');
           }
         }
       } catch (err) {

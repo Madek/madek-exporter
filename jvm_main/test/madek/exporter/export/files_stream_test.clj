@@ -373,3 +373,29 @@
            (files/save-http-stream! first path nil (fn [_] oversized))))
       (finally
         (.delete (io/file path))))))
+
+(deftest oversized-resumed-body-is-rejected-even-when-read-fails
+  (let [path (tmp-path)
+        first (stream-response 200 (byte-array (take 10 payload))
+                               {"content-length" (str (alength payload))})
+        pos (atom 0)
+        oversized {:status 206
+                   :headers {"content-range" (str "bytes 10-19/" (alength payload))}
+                   :body (proxy [java.io.InputStream] []
+                           (read
+                             ([] -1)
+                             ([^bytes buf] (.read this buf 0 (alength buf)))
+                             ([^bytes buf off len]
+                              (if (>= @pos 12)
+                                (throw (SocketTimeoutException. "read timed out"))
+                                (let [n (min len (- 12 @pos))]
+                                  (swap! pos + n)
+                                  n)))))}]
+    (try
+      (reset! state/db {:download {:cancel-requested false
+                                   :download-generation 1}})
+      (is (thrown-with-msg?
+           clojure.lang.ExceptionInfo #"exceeds advertised length"
+           (files/save-http-stream! first path nil (fn [_] oversized))))
+      (finally
+        (.delete (io/file path))))))
